@@ -19,7 +19,7 @@ const client = new Client({
 });
 
 // 3. Setup Google Gemini AI
-const ai = new GoogleGenAI({});
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
 const toolDeclarations = [
   {
@@ -72,7 +72,6 @@ const toolDeclarations = [
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.content.startsWith('!ai ')) return;
 
-  // Only allow server Administrators to use !ai commands
   if (!message.member.permissions.has('Administrator')) {
     return message.reply('❌ Only Administrators can use `!ai`.');
   }
@@ -82,7 +81,7 @@ client.on('messageCreate', async (message) => {
 
   try {
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: prompt,
       config: {
         systemInstruction:
@@ -161,7 +160,7 @@ client.on('messageCreate', async (message) => {
     }
   } catch (err) {
     console.error(err);
-    await replyMsg.edit('❌ An error occurred while processing your request.');
+    await replyMsg.edit(`❌ Error: \`${err.message}\``);
   }
 });
 
