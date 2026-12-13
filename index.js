@@ -5,11 +5,15 @@ const {
   GatewayIntentBits,
   ChannelType,
   PermissionFlagsBits,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  ComponentType,
 } = require('discord.js');
 const { GoogleGenAI, Type } = require('@google/genai');
 
 const app = express();
-app.get('/', (req, res) => res.send('multitool bot is online!'));
+app.get('/', (req, res) => res.send('Jarvis systems online.'));
 app.listen(process.env.PORT || 3000, () => console.log('Keep-alive server running'));
 
 const client = new Client({
@@ -217,15 +221,217 @@ const toolDeclarations = [
     },
   },
 ];
+const DANGEROUS_TOOLS = new Set([
+  'delete_channels',
+  'delete_role',
+  'kick_member',
+  'ban_member',
+  'purge_messages',
+]);
+
+async function buildPreview(guild, functionCalls) {
+  const lines = [];
+  for (const call of functionCalls) {
+    const args = call.args;
+    if (call.name === 'delete_channels') {
+      const prefix = args.prefix.toLowerCase();
+      const matches = guild.channels.cache.filter((c) => c.name.toLowerCase().startsWith(prefix));
+      const names = matches.size > 0 ? matches.map((c) => '#' + c.name).join(', ') : 'None found';
+      lines.push('• **Delete Channels** starting with "' + args.prefix + '": ' + names);
+    } else if (call.name === 'delete_role') {
+      const role = resolveRole(guild, args.role);
+      lines.push('• **Delete Role**: ' + (role ? '@' + role.name : '"' + args.role + '" (not found)'));
+    } else if (call.name === 'kick_member') {
+      const member = await resolveMember(guild, args.user);
+      lines.push('• **Kick Member**: ' + (member ? member.user.tag : args.user));
+    } else if (call.name === 'ban_member') {
+      const member = await resolveMember(guild, args.user);
+      lines.push('• **Ban Member**: ' + (member ? member.user.tag : args.user));
+    } else if (call.name === 'purge_messages') {
+      lines.push('• **Purge Messages**: Up to ' + args.amount + ' message(s)');
+    } else {
+      lines.push('• **' + call.name + '**');
+    }
+  }
+  return lines.join('\n');
+}
+
+async function executeTools(message, replyMsg, functionCalls) {
+  const results = [];
+
+  for (const call of functionCalls) {
+    const args = call.args;
+
+    if (call.name === 'create_channels') {
+      const count = Math.min(Math.max(args.count || 1, 1), 20);
+      const isVoice = args.channelType?.toLowerCase() === 'voice';
+      const category = message.channel.parent;
+      for (let i = 1; i <= count; i++) {
+        const name = count === 1 ? args.prefix : args.prefix + '-' + i;
+        const ch = await message.guild.channels.create({
+          name,
+          type: isVoice ? ChannelType.GuildVoice : ChannelType.GuildText,
+          parent: category ? category.id : null,
+        });
+        results.push('✅ Created ' + (isVoice ? '🔊' : '#') + ch.name);
+      }
+    }
+
+    if (call.name === 'delete_channels') {
+      const prefix = args.prefix.toLowerCase();
+      const channels = message.guild.channels.cache.filter((c) =>
+        c.name.toLowerCase().startsWith(prefix)
+      );
+      if (channels.size === 0) {
+        results.push('❌ No channels found starting with "' + args.prefix + '"');
+      } else {
+        for (const [, ch] of channels) {
+          const name = ch.name;
+          await ch.delete();
+          results.push('✅ Deleted #' + name);
+        }
+      }
+    }
+
+    if (call.name === 'lock_channel') {
+      await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, {
+        SendMessages: args.locked ? false : null,
+      });
+      results.push(args.locked ? '🔒 Locked <#' + message.channel.id + '>' : '🔓 Unlocked <#' + message.channel.id + '>');
+    }
+
+    if (call.name === 'set_slowmode') {
+      const secs = Math.min(Math.max(args.seconds, 0), 21600);
+      await message.channel.setRateLimitPerUser(secs);
+      results.push(secs === 0 ? '✅ Disabled slowmode' : '⏱️ Set slowmode to **' + secs + 's**');
+    }
+
+    if (call.name === 'purge_messages') {
+      const amount = Math.min(Math.max(args.amount, 1), 100);
+      const fetched = await message.channel.messages.fetch({ limit: 100 });
+      let toDelete = fetched.filter((m) => m.id !== replyMsg.id && m.id !== message.id);
+      if (args.targetUser) {
+        const target = await resolveMember(message.guild, args.targetUser);
+        if (!target) {
+          results.push('❌ Could not locate user "' + args.targetUser + '", sir.');
+          continue;
+        }
+        toDelete = toDelete.filter((m) => m.author.id === target.id);
+      }
+      const batch = Array.from(toDelete.values()).slice(0, amount);
+      const deleted = await message.channel.bulkDelete(batch, true);
+      results.push('🧹 Purged **' + deleted.size + '** message(s).');
+    }
+    if (call.name === 'kick_member') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
+      else if (!member.kickable) results.push('❌ Unable to kick **' + member.user.tag + '** (role too high).');
+      else {
+        await member.kick(args.reason || 'Removed via Jarvis');
+        results.push('👢 Kicked **' + member.user.tag + '**');
+      }
+    }
+
+    if (call.name === 'ban_member') {
+      const member = await resolveMember(message.guild, args.user);
+      if (member) {
+        if (!member.bannable) results.push('❌ Unable to ban **' + member.user.tag + '** (role too high).');
+        else {
+          await member.ban({ reason: args.reason || 'Banned via Jarvis' });
+          results.push('🔨 Banned **' + member.user.tag + '**');
+        }
+      } else if (/^\d{17,20}$/.test(args.user.trim())) {
+        await message.guild.members.ban(args.user.trim());
+        results.push('🔨 Banned User ID (' + args.user.trim() + ')');
+      } else {
+        results.push('❌ Could not locate member "' + args.user + '", sir.');
+      }
+    }
+
+    if (call.name === 'unban_user') {
+      const bans = await message.guild.bans.fetch();
+      const query = args.user.replace(/[<@!>]/g, '').trim().toLowerCase();
+      const match = bans.find((b) => b.user.id === query || b.user.username.toLowerCase().includes(query));
+      if (match) {
+        await message.guild.members.unban(match.user.id);
+        results.push('✅ Unbanned **' + match.user.tag + '**');
+      } else {
+        results.push('❌ No banned user matched "' + args.user + '".');
+      }
+    }
+
+    if (call.name === 'timeout_member') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
+      else if (!member.moderatable) results.push('❌ Unable to timeout **' + member.user.tag + '** (role too high).');
+      else if (args.minutes <= 0) {
+        await member.timeout(null);
+        results.push('🔊 Lifted timeout for **' + member.user.tag + '**');
+      } else {
+        await member.timeout(Math.min(args.minutes, 40320) * 60 * 1000, args.reason || 'Timed out via Jarvis');
+        results.push('⏳ Timed out **' + member.user.tag + '** for **' + args.minutes + 'm**');
+      }
+    }
+
+    if (call.name === 'set_nickname') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
+      else if (!member.manageable) results.push('❌ Unable to modify nickname for **' + member.user.tag + '** (role too high).');
+      else {
+        const newNick = !args.nickname || args.nickname.toLowerCase() === 'reset' ? null : args.nickname;
+        await member.setNickname(newNick);
+        results.push(newNick ? '🏷️ Updated nickname to **' + newNick + '**' : '🏷️ Reset nickname');
+      }
+    }
+
+    if (call.name === 'create_role') {
+      const colors = { red: '#ED4245', blue: '#3498DB', green: '#57F287', yellow: '#FEE75C', purple: '#9B59B6' };
+      const role = await message.guild.roles.create({
+        name: args.name,
+        color: args.color ? colors[args.color.toLowerCase()] || args.color : undefined,
+      });
+      results.push('🎭 Created role **@' + role.name + '**');
+    }
+
+    if (call.name === 'delete_role') {
+      const role = resolveRole(message.guild, args.role);
+      if (!role) results.push('❌ Could not locate role "' + args.role + '", sir.');
+      else if (!role.editable) results.push('❌ Unable to delete **@' + role.name + '** (role too high).');
+      else {
+        const name = role.name;
+        await role.delete();
+        results.push('🗑️ Deleted role **@' + name + '**');
+      }
+    }
+
+    if (call.name === 'manage_member_role') {
+      const member = await resolveMember(message.guild, args.user);
+      const role = resolveRole(message.guild, args.role);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
+      else if (!role) results.push('❌ Could not locate role "' + args.role + '", sir.');
+      else if (!role.editable) results.push('❌ Unable to assign **@' + role.name + '** (move bot role higher).');
+      else if (args.action === 'remove') {
+        await member.roles.remove(role);
+        results.push('➖ Removed **@' + role.name + '** from **' + member.user.tag + '**');
+      } else {
+        await member.roles.add(role);
+        results.push('➕ Assigned **@' + role.name + '** to **' + member.user.tag + '**');
+      }
+    }
+  }
+
+  return results;
+}
+
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.content.startsWith('!ai ')) return;
   if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) {
-    return message.reply('❌ Only Administrators can use !ai.');
+    return message.reply('❌ Apologies, sir, but only Administrators are authorized to access Jarvis protocols.');
   }
 
   const prompt = message.content.slice(4).trim();
   if (!prompt) return;
-  const replyMsg = await message.reply('🤖 Thinking...');
+  const replyMsg = await message.reply('⚙️ Processing request, sir...');
 
   try {
     const response = await ai.models.generateContent({
@@ -233,188 +439,58 @@ client.on('messageCreate', async (message) => {
       contents: prompt,
       config: {
         systemInstruction:
-          'You are a Discord server moderation and management assistant named multitool. Use your tools whenever asked to manage channels, roles, messages, or members.',
+          'You are Jarvis, an intelligent, composed, and slightly witty British AI butler managing a Discord server. Address the user politely (e.g., "sir"), keep answers concise and helpful, and execute your available tools whenever asked to manage channels, roles, messages, or members.',
         tools: [{ functionDeclarations: toolDeclarations }],
       },
     });
 
     if (response.functionCalls && response.functionCalls.length > 0) {
-      const results = [];
+      const needsConfirmation = response.functionCalls.some((c) => DANGEROUS_TOOLS.has(c.name));
 
-      for (const call of response.functionCalls) {
-        const args = call.args;
+      if (needsConfirmation) {
+        const preview = await buildPreview(message.guild, response.functionCalls);
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('confirm_action').setLabel('Confirm').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId('cancel_action').setLabel('Cancel').setStyle(ButtonStyle.Danger)
+        );
 
-        if (call.name === 'create_channels') {
-          const count = Math.min(Math.max(args.count || 1, 1), 20);
-          const isVoice = args.channelType?.toLowerCase() === 'voice';
-          const category = message.channel.parent;
-          for (let i = 1; i <= count; i++) {
-            const name = count === 1 ? args.prefix : `${args.prefix}-${i}`;
-            const ch = await message.guild.channels.create({
-              name,
-              type: isVoice ? ChannelType.GuildVoice : ChannelType.GuildText,
-              parent: category ? category.id : null,
-            });
-            results.push(`✅ Created ${isVoice ? '🔊' : '#'}${ch.name}`);
-          }
-        }
+        await replyMsg.edit({
+          content: '⚠️ **Confirmation Required, sir.** I am prepared to execute:\n' + preview + '\n\n*Please confirm within 30 seconds.*',
+          components: [row],
+        });
 
-        if (call.name === 'delete_channels') {
-          const prefix = args.prefix.toLowerCase();
-          const channels = message.guild.channels.cache.filter((c) =>
-            c.name.toLowerCase().startsWith(prefix)
-          );
-          if (channels.size === 0) {
-            results.push(`❌ No channels found starting with "${args.prefix}"`);
-          } else {
-            for (const [, ch] of channels) {
-              const name = ch.name;
-              await ch.delete();
-              results.push(`✅ Deleted #${name}`);
-            }
-          }
-        }
-
-        if (call.name === 'lock_channel') {
-          await message.channel.permissionOverwrites.edit(message.guild.roles.everyone, {
-            SendMessages: args.locked ? false : null,
+        try {
+          const interaction = await replyMsg.awaitMessageComponent({
+            componentType: ComponentType.Button,
+            filter: (i) => i.user.id === message.author.id,
+            time: 30000,
           });
-          results.push(args.locked ? `🔒 Locked <#${message.channel.id}>` : `🔓 Unlocked <#${message.channel.id}>`);
-        }
 
-        if (call.name === 'set_slowmode') {
-          const secs = Math.min(Math.max(args.seconds, 0), 21600);
-          await message.channel.setRateLimitPerUser(secs);
-          results.push(secs === 0 ? `✅ Disabled slowmode` : `⏱️ Set slowmode to **${secs}s**`);
-        }
-
-        if (call.name === 'purge_messages') {
-          const amount = Math.min(Math.max(args.amount, 1), 100);
-          const fetched = await message.channel.messages.fetch({ limit: 100 });
-          let toDelete = fetched.filter((m) => m.id !== replyMsg.id && m.id !== message.id);
-          if (args.targetUser) {
-            const target = await resolveMember(message.guild, args.targetUser);
-            if (!target) {
-              results.push(`❌ Could not find user "${args.targetUser}".`);
-              continue;
-            }
-            toDelete = toDelete.filter((m) => m.author.id === target.id);
+          if (interaction.customId === 'cancel_action') {
+            return await interaction.update({ content: '🛑 **Action aborted, sir.** Nothing was changed.', components: [] });
           }
-          const batch = Array.from(toDelete.values()).slice(0, amount);
-          const deleted = await message.channel.bulkDelete(batch, true);
-          results.push(`🧹 Purged **${deleted.size}** message(s).`);
-        }
 
-        if (call.name === 'kick_member') {
-          const member = await resolveMember(message.guild, args.user);
-          if (!member) results.push(`❌ Could not find member "${args.user}".`);
-          else if (!member.kickable) results.push(`❌ Cannot kick **${member.user.tag}** (role too high).`);
-          else {
-            await member.kick(args.reason || 'Kicked via multitool AI');
-            results.push(`👢 Kicked **${member.user.tag}**`);
-          }
+          await interaction.update({ content: '⚙️ **Executing confirmed protocols, sir...**', components: [] });
+          const results = await executeTools(message, replyMsg, response.functionCalls);
+          await replyMsg.edit({ content: '⚙️ **Right away, sir.**\n' + results.join('\n'), components: [] });
+        } catch {
+          await replyMsg.edit({ content: '⏱️ **Confirmation timed out, sir.** Action cancelled for safety.', components: [] });
         }
-
-        if (call.name === 'ban_member') {
-          const member = await resolveMember(message.guild, args.user);
-          if (member) {
-            if (!member.bannable) results.push(`❌ Cannot ban **${member.user.tag}** (role too high).`);
-            else {
-              await member.ban({ reason: args.reason || 'Banned via multitool AI' });
-              results.push(`🔨 Banned **${member.user.tag}**`);
-            }
-          } else if (/^\d{17,20}$/.test(args.user.trim())) {
-            await message.guild.members.ban(args.user.trim());
-            results.push(`🔨 Banned User ID (${args.user.trim()})`);
-          } else {
-            results.push(`❌ Could not find member "${args.user}".`);
-          }
-        }
-
-        if (call.name === 'unban_user') {
-          const bans = await message.guild.bans.fetch();
-          const query = args.user.replace(/[<@!>]/g, '').trim().toLowerCase();
-          const match = bans.find((b) => b.user.id === query || b.user.username.toLowerCase().includes(query));
-          if (match) {
-            await message.guild.members.unban(match.user.id);
-            results.push(`✅ Unbanned **${match.user.tag}**`);
-          } else {
-            results.push(`❌ No banned user matched "${args.user}".`);
-          }
-        }
-
-        if (call.name === 'timeout_member') {
-          const member = await resolveMember(message.guild, args.user);
-          if (!member) results.push(`❌ Could not find member "${args.user}".`);
-          else if (!member.moderatable) results.push(`❌ Cannot timeout **${member.user.tag}** (role too high).`);
-          else if (args.minutes <= 0) {
-            await member.timeout(null);
-            results.push(`🔊 Removed timeout from **${member.user.tag}**`);
-          } else {
-            await member.timeout(Math.min(args.minutes, 40320) * 60 * 1000, args.reason || 'Timed out via AI');
-            results.push(`⏳ Timed out **${member.user.tag}** for **${args.minutes}m**`);
-          }
-        }
-
-        if (call.name === 'set_nickname') {
-          const member = await resolveMember(message.guild, args.user);
-          if (!member) results.push(`❌ Could not find member "${args.user}".`);
-          else if (!member.manageable) results.push(`❌ Cannot change nickname for **${member.user.tag}** (role too high).`);
-          else {
-            const newNick = !args.nickname || args.nickname.toLowerCase() === 'reset' ? null : args.nickname;
-            await member.setNickname(newNick);
-            results.push(newNick ? `🏷️ Changed nickname to **${newNick}**` : `🏷️ Reset nickname`);
-          }
-        }
-
-        if (call.name === 'create_role') {
-          const colors = { red: '#ED4245', blue: '#3498DB', green: '#57F287', yellow: '#FEE75C', purple: '#9B59B6' };
-          const role = await message.guild.roles.create({
-            name: args.name,
-            color: args.color ? colors[args.color.toLowerCase()] || args.color : undefined,
-          });
-          results.push(`🎭 Created role **@${role.name}**`);
-        }
-
-        if (call.name === 'delete_role') {
-          const role = resolveRole(message.guild, args.role);
-          if (!role) results.push(`❌ Could not find role "${args.role}".`);
-          else if (!role.editable) results.push(`❌ Cannot delete **@${role.name}** (role too high).`);
-          else {
-            const name = role.name;
-            await role.delete();
-            results.push(`🗑️ Deleted role **@${name}**`);
-          }
-        }
-
-        if (call.name === 'manage_member_role') {
-          const member = await resolveMember(message.guild, args.user);
-          const role = resolveRole(message.guild, args.role);
-          if (!member) results.push(`❌ Could not find member "${args.user}".`);
-          else if (!role) results.push(`❌ Could not find role "${args.role}".`);
-          else if (!role.editable) results.push(`❌ Cannot manage **@${role.name}** (move bot role higher).`);
-          else if (args.action === 'remove') {
-            await member.roles.remove(role);
-            results.push(`➖ Removed **@${role.name}** from **${member.user.tag}**`);
-          } else {
-            await member.roles.add(role);
-            results.push(`➕ Added **@${role.name}** to **${member.user.tag}**`);
-          }
-        }
+      } else {
+        const results = await executeTools(message, replyMsg, response.functionCalls);
+        await replyMsg.edit('⚙️ **Right away, sir.**\n' + results.join('\n'));
       }
-
-      await replyMsg.edit(`🤖 **Done!**\n${results.join('\n')}`);
     } else {
-      await replyMsg.edit(`🤖 ${response.text}`);
+      await replyMsg.edit('⚙️ ' + response.text);
     }
   } catch (err) {
     console.error(err);
-    await replyMsg.edit(`❌ Error: "${err.message}"`);
+    await replyMsg.edit('❌ Apologies, sir—I encountered a system fault: "' + err.message + '"');
   }
 });
 
 client.once('ready', () => {
-  console.log(`Logged in as ${client.user.tag}!`);
+  console.log('Jarvis online as ' + client.user.tag + '!');
 });
 
 client.login(process.env.DISCORD_TOKEN);
