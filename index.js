@@ -620,11 +620,22 @@ async function executeTools(message, replyMsg, functionCalls) {
       }
     }
 
-    if (call.name === 'create_role') {
-      const colors = { red: '#ED4245', blue: '#3498DB', green: '#57F287', yellow: '#FEE75C', purple: '#9B59B6' };
+        if (call.name === 'create_role') {
+      const colors = {
+        red: '#ED4245', darkred: '#992D22', crimson: '#DC143C', coral: '#FF7F50',
+        orange: '#E67E22', darkorange: '#A84300', gold: '#F1C40F', yellow: '#FEE75C',
+        green: '#57F287', darkgreen: '#1F8B4C', lime: '#32CD32', mint: '#98FF98',
+        teal: '#1ABC9C', darkteal: '#11806A', cyan: '#00FFFF', aqua: '#00FFFF',
+        lightblue: '#87CEEB', skyblue: '#87CEEB', blue: '#3498DB', darkblue: '#206694', navy: '#000080',
+        purple: '#9B59B6', darkpurple: '#71368A', violet: '#8F00FF', indigo: '#4B0082',
+        pink: '#EB459E', hotpink: '#FF69B4', magenta: '#E91E63',
+        brown: '#8B4513', darkbrown: '#5C4033', tan: '#D2B48C', beige: '#F5F5DC',
+        white: '#FFFFFF', grey: '#95A5A6', gray: '#95A5A6', lightgrey: '#BCC0C0', darkgrey: '#607D8B', black: '#010101',
+      };
+      const cleanColor = args.color ? args.color.toLowerCase().replace(/[\s_-]/g, '') : '';
       const role = await message.guild.roles.create({
         name: args.name,
-        color: args.color ? colors[args.color.toLowerCase()] || args.color : undefined,
+        color: cleanColor ? colors[cleanColor] || args.color : undefined,
       });
       results.push('🎭 Created role **@' + role.name + '**');
     }
@@ -735,23 +746,24 @@ const actionHistory = new Map();
 
 function getChannelHistory(channelId) {
   const entry = chatMemory.get(channelId);
-  if (!entry || Date.now() - entry.updated > 30 * 60 * 1000) return [];
+  if (!entry || Date.now() - entry.updated > 2 * 60 * 60 * 1000) return [];
   return entry.messages;
 }
 
 function saveChannelHistory(channelId, role, text) {
   const history = getChannelHistory(channelId);
   history.push({ role, parts: [{ text }] });
-  if (history.length > 10) history.splice(0, history.length - 10);
+  if (history.length > 30) history.splice(0, history.length - 30);
   chatMemory.set(channelId, { updated: Date.now(), messages: history });
 }
 
 function logReversibleAction(guildId, summary, reverseCalls) {
   const list = actionHistory.get(guildId) || [];
   list.push({ summary, reverseCalls, time: Date.now() });
-  if (list.length > 10) list.shift();
+  if (list.length > 25) list.shift();
   actionHistory.set(guildId, list);
 }
+
 
 function buildReverseCalls(functionCalls) {
   const reverse = [];
@@ -778,13 +790,52 @@ client.on('messageCreate', async (message) => {
   if (!prompt) return;
 
   if (!isAdmin) {
-    const now = Date.now();
-    const lastUsed = memberCooldowns.get(message.author.id) || 0;
-    if (now - lastUsed < 10000) {
-      return message.reply('⏳ Please wait ' + Math.ceil((10000 - (now - lastUsed)) / 1000) + 's before making another request.');
-    }
-    memberCooldowns.set(message.author.id, now);
+      const now = Date.now();
+  const lastUsed = memberCooldowns.get(message.author.id) || 0;
+  if (now - lastUsed < 3000) {
+    return message.reply('⏳ Please wait ' + Math.ceil((3000 - (now - lastUsed)) / 1000) + 's before making another request, sir.');
   }
+  memberCooldowns.set(message.author.id, now);
+
+  }
+  // --- MINI-GAMES FOR ALL MEMBERS ---
+  const gameCmd = prompt.toLowerCase();
+  if (gameCmd === 'play rps' || gameCmd === 'rps' || gameCmd === 'rock paper scissors') {
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('rps_rock').setLabel('🪨 Rock').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('rps_paper').setLabel('📄 Paper').setStyle(ButtonStyle.Primary),
+      new ButtonBuilder().setCustomId('rps_scissors').setLabel('✂️ Scissors').setStyle(ButtonStyle.Primary)
+    );
+    const gMsg = await message.reply({ content: '🎮 **Rock, Paper, Scissors!** Choose your move, ' + message.author.username + ':', components: [row] });
+    try {
+      const inter = await gMsg.awaitMessageComponent({ componentType: ComponentType.Button, filter: (i) => i.user.id === message.author.id, time: 20000 });
+      const userPick = inter.customId.replace('rps_', '');
+      const choices = ['rock', 'paper', 'scissors'];
+      const botPick = choices[Math.floor(Math.random() * 3)];
+      const win = (userPick === 'rock' && botPick === 'scissors') || (userPick === 'paper' && botPick === 'rock') || (userPick === 'scissors' && botPick === 'paper');
+      const outcome = userPick === botPick ? "🤝 **It's a tie!**" : win ? '🎉 **You win!**' : '⚙️ **Jarvis wins!**';
+      return await inter.update({ content: '🎮 You chose **' + userPick + '** | Jarvis chose **' + botPick + '**\n' + outcome, components: [] });
+    } catch {
+      return await gMsg.edit({ content: '⏱️ Game timed out.', components: [] });
+    }
+  }
+
+  if (gameCmd === 'play guess' || gameCmd === 'guess' || gameCmd === 'number game') {
+    const secret = Math.floor(Math.random() * 5) + 1;
+    const row = new ActionRowBuilder().addComponents(
+      [1, 2, 3, 4, 5].map((n) => new ButtonBuilder().setCustomId('num_' + n).setLabel(String(n)).setStyle(ButtonStyle.Secondary))
+    );
+    const gMsg = await message.reply({ content: '🎲 **Guess the Number (1–5)!** Pick a button:', components: [row] });
+    try {
+      const inter = await gMsg.awaitMessageComponent({ componentType: ComponentType.Button, filter: (i) => i.user.id === message.author.id, time: 20000 });
+      const pick = Number(inter.customId.replace('num_', ''));
+      const res = pick === secret ? '🎉 **Spot on!** The number was **' + secret + '**.' : '❌ **Not quite!** You picked **' + pick + '**, but Jarvis chose **' + secret + '**.';
+      return await inter.update({ content: '🎲 ' + res, components: [] });
+    } catch {
+      return await gMsg.edit({ content: '⏱️ Game timed out.', components: [] });
+    }
+  }
+
 
   const replyMsg = await message.reply(isAdmin ? '⚙️ Processing request, sir...' : '⚙️ One moment...');
 
@@ -881,6 +932,65 @@ client.on('messageCreate', async (message) => {
     await replyMsg.edit('❌ Apologies—I encountered a system fault: "' + err.message + '"');
   }
 });
+// --- ANTI-SPAM & ANTI-NUKE SECURITY ---
+const spamTracker = new Map();
+const nukeTracker = new Map();
+
+client.on('messageCreate', async (msg) => {
+  if (msg.author.bot || !msg.guild || msg.member?.permissions.has(PermissionFlagsBits.Administrator)) return;
+  const key = msg.guild.id + ':' + msg.author.id;
+  const now = Date.now();
+  const recent = (spamTracker.get(key) || []).filter((t) => now - t < 4000);
+  recent.push(now);
+  spamTracker.set(key, recent);
+
+  if (recent.length >= 5) {
+    spamTracker.delete(key);
+    try {
+      const fetched = await msg.channel.messages.fetch({ limit: 15 });
+      const userMsgs = fetched.filter((m) => m.author.id === msg.author.id && now - m.createdTimestamp < 10000);
+      await msg.channel.bulkDelete(userMsgs, true);
+      if (msg.member?.moderatable) await msg.member.timeout(60 * 1000, 'Jarvis Auto-Mod: Spam detected');
+      const warn = await msg.channel.send('🛡️ **Anti-Spam:** Purged spam from **' + msg.author.tag + '** and applied a 1m timeout.');
+      setTimeout(() => warn.delete().catch(() => {}), 6000);
+    } catch (e) {
+      console.error('Anti-spam error:', e);
+    }
+  }
+});
+
+async function handleNukeCheck(guild, auditType, label) {
+  try {
+    const logs = await guild.fetchAuditLogs({ limit: 1, type: auditType });
+    const entry = logs.entries.first();
+    if (!entry || Date.now() - entry.createdTimestamp > 5000) return;
+    const executor = entry.executor;
+    if (!executor || executor.id === client.user.id || executor.id === guild.ownerId) return;
+
+    const key = guild.id + ':' + executor.id;
+    const now = Date.now();
+    const actions = (nukeTracker.get(key) || []).filter((t) => now - t < 10000);
+    actions.push(now);
+    nukeTracker.set(key, actions);
+
+    if (actions.length >= 3) {
+      nukeTracker.delete(key);
+      const member = await guild.members.fetch(executor.id).catch(() => null);
+      if (member && member.manageable) {
+        await member.roles.set([], 'Jarvis Anti-Nuke: Rapid ' + label + ' deletion');
+      }
+      const alertCh = guild.systemChannel || guild.channels.cache.find((c) => c.isTextBased() && c.permissionsFor(guild.members.me)?.has(PermissionFlagsBits.SendMessages));
+      if (alertCh) {
+        await alertCh.send('🚨 **ANTI-NUKE TRIGGERED!** Stripped all roles from **' + executor.tag + '** for rapid ' + label + ' deletion.');
+      }
+    }
+  } catch (e) {
+    console.error('Anti-nuke error:', e);
+  }
+}
+
+client.on('channelDelete', (ch) => { if (ch.guild) handleNukeCheck(ch.guild, AuditLogEvent.ChannelDelete, 'channel'); });
+client.on('roleDelete', (role) => { if (role.guild) handleNukeCheck(role.guild, AuditLogEvent.RoleDelete, 'role'); });
 
 client.once('ready', () => console.log('Jarvis online as ' + client.user.tag + '!'));
 client.login(process.env.DISCORD_TOKEN);
