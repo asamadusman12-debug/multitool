@@ -828,18 +828,17 @@ client.on('messageCreate', async (message) => {
   if (prompt.toLowerCase() === 'help' || prompt.toLowerCase() === 'commands') {
     const memberHelp =
       '⚙️ **Jarvis Command Directory**\n' +
-      '• **General AI Chat:** `!ai <any question>` *(remembers recent chat)*\n' +
-      '• **Rock, Paper, Scissors:** `!ai play rps`\n' +
-      '• **Number Guess (1–5):** `!ai play guess`';
+      '• **General AI Chat:** !ai <any question> *(remembers recent chat)*\n' +
+      '• **Rock, Paper, Scissors:** !ai play rps\n' +
+      '• **Number Guess (1–5):** !ai play guess';
     const adminHelp =
       '\n\n🛡️ **Administrator Protocols:**\n' +
       '• **Channels:** create, delete ⚠️, rename, move, clone, lock/unlock, slowmode, set topic\n' +
       '• **Moderation:** warn, timeout, kick ⚠️, ban ⚠️, mass ban ⚠️, unban, move voice, nickname\n' +
       '• **Roles:** create (25+ colors), delete ⚠️, add/remove, mass assign ⚠️, list members, edit permissions\n' +
-      '• **Utilities:** purge ⚠️, send DM, create poll, schedule announcement, audit log, `undo`';
+      '• **Utilities:** purge ⚠️, send DM, create poll, schedule announcement, audit log, undo';
     return message.reply(isAdmin ? memberHelp + adminHelp : memberHelp);
   }
-
   }
   // --- MINI-GAMES FOR ALL MEMBERS ---
   const gameCmd = prompt.toLowerCase();
