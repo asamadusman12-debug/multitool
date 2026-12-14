@@ -360,6 +360,19 @@ const toolDeclarations = [
       required: ['question', 'options'],
     },
   },
+   {
+    name: 'send_dm',
+    description: 'Send a direct message (DM) to a specific server member',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        user: { type: Type.STRING, description: 'Username, @mention, or User ID' },
+        message: { type: Type.STRING, description: 'The DM text to send' },
+      },
+      required: ['user', 'message'],
+    },
+  },
+
   {
     name: 'schedule_announcement',
     description: 'Schedule an announcement message to post after a delay in minutes',
@@ -728,6 +741,19 @@ async function executeTools(message, replyMsg, functionCalls) {
       for (let i = 0; i < opts.length; i++) await pollMsg.react(emojis[i]);
       results.push('📊 Poll initiated in <#' + message.channel.id + '>');
     }
+    if (call.name === 'send_dm') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
+      else if (member.user.bot) results.push('❌ Cannot send DMs to another bot, sir.');
+      else {
+        try {
+          await member.send('📨 **Message from ' + message.guild.name + ' Staff:**\n' + args.message);
+          results.push('📨 Sent DM to **' + member.user.tag + '**');
+        } catch {
+          results.push('❌ Could not DM **' + member.user.tag + '** (they have DMs disabled).');
+        }
+      }
+    }
 
     if (call.name === 'schedule_announcement') {
       const mins = Math.min(Math.max(args.delayMinutes, 1), 1440);
@@ -784,18 +810,35 @@ function buildReverseCalls(functionCalls) {
 }
 
 client.on('messageCreate', async (message) => {
-  if (message.author.bot || !message.content.startsWith('!ai ')) return;
+    if (message.author.bot || !message.guild || !message.content.startsWith('!ai ')) return;
   const isAdmin = message.member.permissions.has(PermissionFlagsBits.Administrator);
   const prompt = message.content.slice(4).trim();
   if (!prompt) return;
 
-  if (!isAdmin) {
-      const now = Date.now();
+  // Strict 3-second cooldown for EVERYONE (Admins + Members)
+  const now = Date.now();
   const lastUsed = memberCooldowns.get(message.author.id) || 0;
   if (now - lastUsed < 3000) {
-    return message.reply('⏳ Please wait ' + Math.ceil((3000 - (now - lastUsed)) / 1000) + 's before making another request, sir.');
+    const wait = ((3000 - (now - lastUsed)) / 1000).toFixed(1);
+    return message.reply('⏳ Please wait **' + wait + 's** before using `!ai` again, sir.');
   }
   memberCooldowns.set(message.author.id, now);
+
+  // Built-in !ai help command
+  if (prompt.toLowerCase() === 'help' || prompt.toLowerCase() === 'commands') {
+    const memberHelp =
+      '⚙️ **Jarvis Command Directory**\n' +
+      '• **General AI Chat:** `!ai <any question>` *(remembers recent chat)*\n' +
+      '• **Rock, Paper, Scissors:** `!ai play rps`\n' +
+      '• **Number Guess (1–5):** `!ai play guess`';
+    const adminHelp =
+      '\n\n🛡️ **Administrator Protocols:**\n' +
+      '• **Channels:** create, delete ⚠️, rename, move, clone, lock/unlock, slowmode, set topic\n' +
+      '• **Moderation:** warn, timeout, kick ⚠️, ban ⚠️, mass ban ⚠️, unban, move voice, nickname\n' +
+      '• **Roles:** create (25+ colors), delete ⚠️, add/remove, mass assign ⚠️, list members, edit permissions\n' +
+      '• **Utilities:** purge ⚠️, send DM, create poll, schedule announcement, audit log, `undo`';
+    return message.reply(isAdmin ? memberHelp + adminHelp : memberHelp);
+  }
 
   }
   // --- MINI-GAMES FOR ALL MEMBERS ---
