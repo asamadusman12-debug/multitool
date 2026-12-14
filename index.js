@@ -9,6 +9,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
   ComponentType,
+  AuditLogEvent,
 } = require('discord.js');
 const { GoogleGenAI, Type } = require('@google/genai');
 
@@ -23,6 +24,7 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildVoiceStates,
   ],
 });
 
@@ -54,9 +56,7 @@ async function resolveMember(guild, identifier) {
 function resolveRole(guild, identifier) {
   if (!identifier) return null;
   const cleanId = identifier.replace(/[<@&>]/g, '').trim();
-  if (/^\d{17,20}$/.test(cleanId)) {
-    return guild.roles.cache.get(cleanId) || null;
-  }
+  if (/^\d{17,20}$/.test(cleanId)) return guild.roles.cache.get(cleanId) || null;
   const query = cleanId.toLowerCase();
   return (
     guild.roles.cache.find((r) => r.name.toLowerCase() === query) ||
@@ -65,16 +65,27 @@ function resolveRole(guild, identifier) {
   );
 }
 
+function resolveChannel(guild, identifier) {
+  if (!identifier) return null;
+  const cleanId = identifier.replace(/[<#>]/g, '').trim();
+  if (/^\d{17,20}$/.test(cleanId)) return guild.channels.cache.get(cleanId) || null;
+  const query = cleanId.toLowerCase();
+  return (
+    guild.channels.cache.find((c) => c.name.toLowerCase() === query) ||
+    guild.channels.cache.find((c) => c.name.toLowerCase().includes(query)) ||
+    null
+  );
+}
 const toolDeclarations = [
   {
     name: 'create_channels',
-    description: 'Create one or more text or voice channels in the current category',
+    description: 'Create text, voice, or category channels',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        prefix: { type: Type.STRING, description: 'Channel name or prefix' },
+        prefix: { type: Type.STRING, description: 'Channel or category name' },
         count: { type: Type.INTEGER, description: 'Number of channels (default 1)' },
-        channelType: { type: Type.STRING, description: '"text" or "voice"' },
+        channelType: { type: Type.STRING, description: '"text", "voice", or "category"' },
       },
       required: ['prefix', 'count'],
     },
@@ -84,10 +95,56 @@ const toolDeclarations = [
     description: 'Delete channels whose names start with a prefix',
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        prefix: { type: Type.STRING, description: 'Prefix of channels to delete' },
-      },
+      properties: { prefix: { type: Type.STRING, description: 'Prefix of channels to delete' } },
       required: ['prefix'],
+    },
+  },
+  {
+    name: 'rename_channel',
+    description: 'Rename an existing channel',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        channel: { type: Type.STRING, description: 'Channel name, #mention, or "current"' },
+        newName: { type: Type.STRING, description: 'New channel name' },
+      },
+      required: ['channel', 'newName'],
+    },
+  },
+  {
+    name: 'move_channel',
+    description: 'Move a channel into a category',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        channel: { type: Type.STRING, description: 'Channel name, #mention, or "current"' },
+        category: { type: Type.STRING, description: 'Target category name' },
+      },
+      required: ['channel', 'category'],
+    },
+  },
+  {
+    name: 'set_channel_topic',
+    description: 'Set or update the topic of a text channel',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        channel: { type: Type.STRING, description: 'Channel name, #mention, or "current"' },
+        topic: { type: Type.STRING, description: 'New channel topic text' },
+      },
+      required: ['channel', 'topic'],
+    },
+  },
+  {
+    name: 'clone_channel',
+    description: 'Clone an existing channel with its permissions',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        channel: { type: Type.STRING, description: 'Channel name, #mention, or "current"' },
+        newName: { type: Type.STRING, description: 'Optional name for the cloned channel' },
+      },
+      required: ['channel'],
     },
   },
   {
@@ -95,9 +152,7 @@ const toolDeclarations = [
     description: 'Lock or unlock the current channel',
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        locked: { type: Type.BOOLEAN, description: 'true to lock, false to unlock' },
-      },
+      properties: { locked: { type: Type.BOOLEAN, description: 'true to lock, false to unlock' } },
       required: ['locked'],
     },
   },
@@ -106,9 +161,7 @@ const toolDeclarations = [
     description: 'Set slowmode delay in seconds on the current channel',
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        seconds: { type: Type.INTEGER, description: 'Slowmode in seconds (0 to disable)' },
-      },
+      properties: { seconds: { type: Type.INTEGER, description: 'Slowmode in seconds (0 to disable)' } },
       required: ['seconds'],
     },
   },
@@ -125,6 +178,30 @@ const toolDeclarations = [
     },
   },
   {
+    name: 'warn_member',
+    description: 'Issue a formal warning to a member and log the infraction',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        user: { type: Type.STRING, description: 'Username, @mention, or User ID' },
+        reason: { type: Type.STRING, description: 'Reason for the warning' },
+      },
+      required: ['user', 'reason'],
+    },
+  },
+  {
+    name: 'move_member',
+    description: 'Move a member currently in voice to another voice channel',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        user: { type: Type.STRING, description: 'Username, @mention, or User ID' },
+        voiceChannel: { type: Type.STRING, description: 'Target voice channel name' },
+      },
+      required: ['user', 'voiceChannel'],
+    },
+  },
+  {
     name: 'kick_member',
     description: 'Kick a member from the server',
     parameters: {
@@ -138,7 +215,7 @@ const toolDeclarations = [
   },
   {
     name: 'ban_member',
-    description: 'Ban a member from the server',
+    description: 'Ban a single member from the server',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -149,13 +226,23 @@ const toolDeclarations = [
     },
   },
   {
+    name: 'mass_ban',
+    description: 'Ban multiple users at once during a spam raid',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        users: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'List of usernames, @mentions, or User IDs' },
+        reason: { type: Type.STRING, description: 'Reason for mass ban' },
+      },
+      required: ['users'],
+    },
+  },
+  {
     name: 'unban_user',
     description: 'Unban a user by username or numeric User ID',
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        user: { type: Type.STRING, description: 'Username or numeric User ID' },
-      },
+      properties: { user: { type: Type.STRING, description: 'Username or numeric User ID' } },
       required: ['user'],
     },
   },
@@ -201,15 +288,13 @@ const toolDeclarations = [
     description: 'Delete a role from the server',
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        role: { type: Type.STRING, description: 'Role name, @mention, or ID' },
-      },
+      properties: { role: { type: Type.STRING, description: 'Role name, @mention, or ID' } },
       required: ['role'],
     },
   },
   {
     name: 'manage_member_role',
-    description: 'Add or remove a role on a server member',
+    description: 'Add or remove a role on a single server member',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -220,14 +305,87 @@ const toolDeclarations = [
       required: ['user', 'role', 'action'],
     },
   },
+  {
+    name: 'list_members_with_role',
+    description: 'List all members who currently hold a specific role',
+    parameters: {
+      type: Type.OBJECT,
+      properties: { role: { type: Type.STRING, description: 'Role name, @mention, or ID' } },
+      required: ['role'],
+    },
+  },
+  {
+    name: 'mass_assign_role',
+    description: 'Assign a role to multiple specified users or to all human members',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        role: { type: Type.STRING, description: 'Role name, @mention, or ID' },
+        users: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'List of usernames/mentions, or ["all"] for all human members' },
+      },
+      required: ['role', 'users'],
+    },
+  },
+  {
+    name: 'edit_role_permissions',
+    description: 'Allow or deny a role permission in the current channel (view, send, connect)',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        role: { type: Type.STRING, description: 'Role name, @mention, or ID' },
+        permission: { type: Type.STRING, description: '"view", "send", or "connect"' },
+        allow: { type: Type.BOOLEAN, description: 'true to allow, false to deny' },
+      },
+      required: ['role', 'permission', 'allow'],
+    },
+  },
+  {
+    name: 'server_audit_log',
+    description: 'Fetch recent administrative audit log actions from the server',
+    parameters: {
+      type: Type.OBJECT,
+      properties: { limit: { type: Type.INTEGER, description: 'Number of entries (1-15, default 5)' } },
+      required: [],
+    },
+  },
+  {
+    name: 'poll_create',
+    description: 'Create a reaction poll with options in the current channel',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        question: { type: Type.STRING, description: 'The poll question' },
+        options: { type: Type.ARRAY, items: { type: Type.STRING }, description: '2 to 9 poll choices' },
+      },
+      required: ['question', 'options'],
+    },
+  },
+  {
+    name: 'schedule_announcement',
+    description: 'Schedule an announcement message to post after a delay in minutes',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        delayMinutes: { type: Type.INTEGER, description: 'Minutes from now to post (1 to 1440)' },
+        announcement: { type: Type.STRING, description: 'The announcement message text' },
+        channel: { type: Type.STRING, description: 'Target channel name, #mention, or "current"' },
+      },
+      required: ['delayMinutes', 'announcement'],
+    },
+  },
 ];
+
 const DANGEROUS_TOOLS = new Set([
   'delete_channels',
   'delete_role',
   'kick_member',
   'ban_member',
+  'mass_ban',
   'purge_messages',
+  'mass_assign_role',
 ]);
+
+const memberWarnings = new Map();
 
 async function buildPreview(guild, functionCalls) {
   const lines = [];
@@ -247,15 +405,18 @@ async function buildPreview(guild, functionCalls) {
     } else if (call.name === 'ban_member') {
       const member = await resolveMember(guild, args.user);
       lines.push('• **Ban Member**: ' + (member ? member.user.tag : args.user));
+    } else if (call.name === 'mass_ban') {
+      lines.push('• **Mass Ban**: ' + args.users.join(', '));
     } else if (call.name === 'purge_messages') {
       lines.push('• **Purge Messages**: Up to ' + args.amount + ' message(s)');
+    } else if (call.name === 'mass_assign_role') {
+      lines.push('• **Mass Assign Role** "' + args.role + '" to: ' + args.users.join(', '));
     } else {
       lines.push('• **' + call.name + '**');
     }
   }
   return lines.join('\n');
 }
-
 async function executeTools(message, replyMsg, functionCalls) {
   const results = [];
 
@@ -264,32 +425,69 @@ async function executeTools(message, replyMsg, functionCalls) {
 
     if (call.name === 'create_channels') {
       const count = Math.min(Math.max(args.count || 1, 1), 20);
-      const isVoice = args.channelType?.toLowerCase() === 'voice';
-      const category = message.channel.parent;
+      const t = args.channelType?.toLowerCase();
+      const chType = t === 'voice' ? ChannelType.GuildVoice : t === 'category' ? ChannelType.GuildCategory : ChannelType.GuildText;
+      const category = t === 'category' ? null : message.channel.parent;
       for (let i = 1; i <= count; i++) {
         const name = count === 1 ? args.prefix : args.prefix + '-' + i;
         const ch = await message.guild.channels.create({
           name,
-          type: isVoice ? ChannelType.GuildVoice : ChannelType.GuildText,
+          type: chType,
           parent: category ? category.id : null,
         });
-        results.push('✅ Created ' + (isVoice ? '🔊' : '#') + ch.name);
+        results.push('✅ Created ' + (t === 'voice' ? '🔊' : t === 'category' ? '📁' : '#') + ch.name);
       }
     }
 
     if (call.name === 'delete_channels') {
       const prefix = args.prefix.toLowerCase();
-      const channels = message.guild.channels.cache.filter((c) =>
-        c.name.toLowerCase().startsWith(prefix)
-      );
-      if (channels.size === 0) {
-        results.push('❌ No channels found starting with "' + args.prefix + '"');
-      } else {
+      const channels = message.guild.channels.cache.filter((c) => c.name.toLowerCase().startsWith(prefix));
+      if (channels.size === 0) results.push('❌ No channels found starting with "' + args.prefix + '"');
+      else {
         for (const [, ch] of channels) {
           const name = ch.name;
           await ch.delete();
           results.push('✅ Deleted #' + name);
         }
+      }
+    }
+
+    if (call.name === 'rename_channel') {
+      const ch = args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel);
+      if (!ch) results.push('❌ Could not find channel "' + args.channel + '".');
+      else {
+        const oldName = ch.name;
+        await ch.setName(args.newName);
+        results.push('✏️ Renamed #' + oldName + ' to **#' + ch.name + '**');
+      }
+    }
+
+    if (call.name === 'move_channel') {
+      const ch = args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel);
+      const cat = message.guild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && c.name.toLowerCase().includes(args.category.toLowerCase()));
+      if (!ch) results.push('❌ Could not find channel "' + args.channel + '".');
+      else if (!cat) results.push('❌ Could not find category "' + args.category + '".');
+      else {
+        await ch.setParent(cat.id);
+        results.push('📂 Moved **#' + ch.name + '** into **' + cat.name + '**');
+      }
+    }
+
+    if (call.name === 'set_channel_topic') {
+      const ch = args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel);
+      if (!ch || !ch.setTopic) results.push('❌ Could not find text channel "' + args.channel + '".');
+      else {
+        await ch.setTopic(args.topic);
+        results.push('📌 Updated topic for <#' + ch.id + '>');
+      }
+    }
+
+    if (call.name === 'clone_channel') {
+      const ch = args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel);
+      if (!ch) results.push('❌ Could not find channel "' + args.channel + '".');
+      else {
+        const cloned = await ch.clone({ name: args.newName || ch.name + '-copy' });
+        results.push('📋 Cloned channel as **#' + cloned.name + '**');
       }
     }
 
@@ -322,6 +520,33 @@ async function executeTools(message, replyMsg, functionCalls) {
       const deleted = await message.channel.bulkDelete(batch, true);
       results.push('🧹 Purged **' + deleted.size + '** message(s).');
     }
+
+    if (call.name === 'warn_member') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
+      else {
+        const key = message.guild.id + ':' + member.id;
+        const list = memberWarnings.get(key) || [];
+        list.push({ reason: args.reason, date: new Date().toLocaleDateString() });
+        memberWarnings.set(key, list);
+        try {
+          await member.send('⚠️ You have received a formal warning in **' + message.guild.name + '**: ' + args.reason + ' (Total warnings: ' + list.length + ')');
+        } catch {}
+        results.push('⚠️ Warned **' + member.user.tag + '** (Total infractions: **' + list.length + '**) — *' + args.reason + '*');
+      }
+    }
+
+    if (call.name === 'move_member') {
+      const member = await resolveMember(message.guild, args.user);
+      const vc = message.guild.channels.cache.find((c) => c.type === ChannelType.GuildVoice && c.name.toLowerCase().includes(args.voiceChannel.toLowerCase()));
+      if (!member) results.push('❌ Could not locate member "' + args.user + '".');
+      else if (!member.voice.channel) results.push('❌ **' + member.user.tag + '** is not connected to a voice channel.');
+      else if (!vc) results.push('❌ Could not find voice channel "' + args.voiceChannel + '".');
+      else {
+        await member.voice.setChannel(vc);
+        results.push('🔊 Moved **' + member.user.tag + '** to **' + vc.name + '**');
+      }
+    }
     if (call.name === 'kick_member') {
       const member = await resolveMember(message.guild, args.user);
       if (!member) results.push('❌ Could not locate member "' + args.user + '", sir.');
@@ -343,9 +568,22 @@ async function executeTools(message, replyMsg, functionCalls) {
       } else if (/^\d{17,20}$/.test(args.user.trim())) {
         await message.guild.members.ban(args.user.trim());
         results.push('🔨 Banned User ID (' + args.user.trim() + ')');
-      } else {
-        results.push('❌ Could not locate member "' + args.user + '", sir.');
+      } else results.push('❌ Could not locate member "' + args.user + '", sir.');
+    }
+
+    if (call.name === 'mass_ban') {
+      let bannedCount = 0;
+      for (const u of args.users) {
+        const member = await resolveMember(message.guild, u);
+        if (member && member.bannable) {
+          await member.ban({ reason: args.reason || 'Mass ban via Jarvis' });
+          bannedCount++;
+        } else if (/^\d{17,20}$/.test(u.trim())) {
+          await message.guild.members.ban(u.trim(), { reason: args.reason || 'Mass ban via Jarvis' });
+          bannedCount++;
+        }
       }
+      results.push('🔨 Mass-banned **' + bannedCount + '** account(s).');
     }
 
     if (call.name === 'unban_user') {
@@ -355,9 +593,7 @@ async function executeTools(message, replyMsg, functionCalls) {
       if (match) {
         await message.guild.members.unban(match.user.id);
         results.push('✅ Unbanned **' + match.user.tag + '**');
-      } else {
-        results.push('❌ No banned user matched "' + args.user + '".');
-      }
+      } else results.push('❌ No banned user matched "' + args.user + '".');
     }
 
     if (call.name === 'timeout_member') {
@@ -418,34 +654,193 @@ async function executeTools(message, replyMsg, functionCalls) {
         results.push('➕ Assigned **@' + role.name + '** to **' + member.user.tag + '**');
       }
     }
-  }
 
+    if (call.name === 'list_members_with_role') {
+      await message.guild.members.fetch();
+      const role = resolveRole(message.guild, args.role);
+      if (!role) results.push('❌ Could not locate role "' + args.role + '".');
+      else {
+        const list = role.members.map((m) => m.user.tag);
+        results.push('📜 **@' + role.name + '** (' + list.length + '): ' + (list.length ? list.slice(0, 25).join(', ') : 'None'));
+      }
+    }
+
+    if (call.name === 'mass_assign_role') {
+      const role = resolveRole(message.guild, args.role);
+      if (!role || !role.editable) results.push('❌ Cannot assign role "' + args.role + '" (not found or role too high).');
+      else {
+        const members = await message.guild.members.fetch();
+        let count = 0;
+        if (args.users.length === 1 && args.users[0].toLowerCase() === 'all') {
+          for (const [, m] of members) {
+            if (!m.user.bot && !m.roles.cache.has(role.id)) {
+              await m.roles.add(role);
+              count++;
+            }
+          }
+        } else {
+          for (const u of args.users) {
+            const m = await resolveMember(message.guild, u);
+            if (m && !m.roles.cache.has(role.id)) {
+              await m.roles.add(role);
+              count++;
+            }
+          }
+        }
+        results.push('🎭 Assigned **@' + role.name + '** to **' + count + '** member(s).');
+      }
+    }
+
+    if (call.name === 'edit_role_permissions') {
+      const role = resolveRole(message.guild, args.role);
+      if (!role) results.push('❌ Could not locate role "' + args.role + '".');
+      else {
+        const p = args.permission.toLowerCase();
+        const permObj = p.includes('view') ? { ViewChannel: args.allow } : p.includes('connect') ? { Connect: args.allow } : { SendMessages: args.allow };
+        await message.channel.permissionOverwrites.edit(role, permObj);
+        results.push('🔐 Updated **@' + role.name + '** permissions in <#' + message.channel.id + '>');
+      }
+    }
+
+    if (call.name === 'server_audit_log') {
+      const limit = Math.min(Math.max(args.limit || 5, 1), 15);
+      const logs = await message.guild.fetchAuditLogs({ limit });
+      const entries = logs.entries.map((e) => '• **' + e.executor?.tag + '** → `' + AuditLogEvent[e.action] + '`');
+      results.push('📋 **Recent Audit Log:**\n' + (entries.join('\n') || 'No recent entries.'));
+    }
+
+    if (call.name === 'poll_create') {
+      const emojis = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣'];
+      const opts = args.options.slice(0, 9);
+      const body = opts.map((o, i) => emojis[i] + ' ' + o).join('\n');
+      const pollMsg = await message.channel.send('📊 **' + args.question + '**\n\n' + body);
+      for (let i = 0; i < opts.length; i++) await pollMsg.react(emojis[i]);
+      results.push('📊 Poll initiated in <#' + message.channel.id + '>');
+    }
+
+    if (call.name === 'schedule_announcement') {
+      const mins = Math.min(Math.max(args.delayMinutes, 1), 1440);
+      const targetCh = !args.channel || args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel) || message.channel;
+      setTimeout(() => {
+        targetCh.send('📢 **Announcement:**\n' + args.announcement).catch(console.error);
+      }, mins * 60 * 1000);
+      results.push('⏰ Scheduled announcement in <#' + targetCh.id + '> for **' + mins + ' minute(s)** from now.');
+    }
+  }
   return results;
+}
+const memberCooldowns = new Map();
+const chatMemory = new Map();
+const actionHistory = new Map();
+
+function getChannelHistory(channelId) {
+  const entry = chatMemory.get(channelId);
+  if (!entry || Date.now() - entry.updated > 30 * 60 * 1000) return [];
+  return entry.messages;
+}
+
+function saveChannelHistory(channelId, role, text) {
+  const history = getChannelHistory(channelId);
+  history.push({ role, parts: [{ text }] });
+  if (history.length > 10) history.splice(0, history.length - 10);
+  chatMemory.set(channelId, { updated: Date.now(), messages: history });
+}
+
+function logReversibleAction(guildId, summary, reverseCalls) {
+  const list = actionHistory.get(guildId) || [];
+  list.push({ summary, reverseCalls, time: Date.now() });
+  if (list.length > 10) list.shift();
+  actionHistory.set(guildId, list);
+}
+
+function buildReverseCalls(functionCalls) {
+  const reverse = [];
+  for (const call of functionCalls) {
+    const args = call.args;
+    if (call.name === 'create_channels') reverse.push({ name: 'delete_channels', args: { prefix: args.prefix } });
+    else if (call.name === 'lock_channel') reverse.push({ name: 'lock_channel', args: { locked: !args.locked } });
+    else if (call.name === 'set_slowmode') reverse.push({ name: 'set_slowmode', args: { seconds: 0 } });
+    else if (call.name === 'ban_member') reverse.push({ name: 'unban_user', args: { user: args.user } });
+    else if (call.name === 'timeout_member' && args.minutes > 0) reverse.push({ name: 'timeout_member', args: { user: args.user, minutes: 0 } });
+    else if (call.name === 'set_nickname') reverse.push({ name: 'set_nickname', args: { user: args.user, nickname: 'reset' } });
+    else if (call.name === 'create_role') reverse.push({ name: 'delete_role', args: { role: args.name } });
+    else if (call.name === 'manage_member_role') {
+      reverse.push({ name: 'manage_member_role', args: { user: args.user, role: args.role, action: args.action === 'remove' ? 'add' : 'remove' } });
+    }
+  }
+  return reverse;
 }
 
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.content.startsWith('!ai ')) return;
-  if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) {
-    return message.reply('❌ Apologies, sir, but only Administrators are authorized to access Jarvis protocols.');
-  }
-
+  const isAdmin = message.member.permissions.has(PermissionFlagsBits.Administrator);
   const prompt = message.content.slice(4).trim();
   if (!prompt) return;
-  const replyMsg = await message.reply('⚙️ Processing request, sir...');
+
+  if (!isAdmin) {
+    const now = Date.now();
+    const lastUsed = memberCooldowns.get(message.author.id) || 0;
+    if (now - lastUsed < 10000) {
+      return message.reply('⏳ Please wait ' + Math.ceil((10000 - (now - lastUsed)) / 1000) + 's before making another request.');
+    }
+    memberCooldowns.set(message.author.id, now);
+  }
+
+  const replyMsg = await message.reply(isAdmin ? '⚙️ Processing request, sir...' : '⚙️ One moment...');
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
-      contents: prompt,
-      config: {
-        systemInstruction:
-          'You are Jarvis, an intelligent, composed, and slightly witty British AI butler managing a Discord server. Address the user politely (e.g., "sir"), keep answers concise and helpful, and execute your available tools whenever asked to manage channels, roles, messages, or members.',
-        tools: [{ functionDeclarations: toolDeclarations }],
-      },
-    });
+    const lowerPrompt = prompt.toLowerCase();
+    if (isAdmin && (lowerPrompt === 'undo' || lowerPrompt === 'revert' || lowerPrompt === 'undo that' || lowerPrompt === 'revert that')) {
+      const history = actionHistory.get(message.guild.id) || [];
+      const lastAction = history.pop();
+      if (!lastAction || lastAction.reverseCalls.length === 0) {
+        return await replyMsg.edit('⚙️ Apologies, sir—I have no recent reversible actions stored in memory.');
+      }
+      const needsConfirm = lastAction.reverseCalls.some((c) => DANGEROUS_TOOLS.has(c.name));
+      if (needsConfirm) {
+        const preview = await buildPreview(message.guild, lastAction.reverseCalls);
+        const row = new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('confirm_undo').setLabel('Confirm Undo').setStyle(ButtonStyle.Success),
+          new ButtonBuilder().setCustomId('cancel_undo').setLabel('Cancel').setStyle(ButtonStyle.Danger)
+        );
+        await replyMsg.edit({ content: '⚠️ **Confirm Reversal, sir.** Reverting *"' + lastAction.summary + '"* will execute:\n' + preview, components: [row] });
+        try {
+          const inter = await replyMsg.awaitMessageComponent({ componentType: ComponentType.Button, filter: (i) => i.user.id === message.author.id, time: 30000 });
+          if (inter.customId === 'cancel_undo') {
+            history.push(lastAction);
+            return await inter.update({ content: '🛑 **Reversal aborted, sir.**', components: [] });
+          }
+          await inter.update({ content: '⚙️ **Reverting previous command, sir...**', components: [] });
+        } catch {
+          history.push(lastAction);
+          return await replyMsg.edit({ content: '⏱️ **Confirmation timed out, sir.**', components: [] });
+        }
+      }
+      const undoResults = await executeTools(message, replyMsg, lastAction.reverseCalls);
+      const replyText = '↩️ **Reverted previous action, sir:**\n' + undoResults.join('\n');
+      saveChannelHistory(message.channel.id, 'user', prompt);
+      saveChannelHistory(message.channel.id, 'model', replyText);
+      return await replyMsg.edit({ content: replyText, components: [] });
+    }
 
-    if (response.functionCalls && response.functionCalls.length > 0) {
+    const pastMessages = getChannelHistory(message.channel.id);
+    const contents = [...pastMessages, { role: 'user', parts: [{ text: prompt }] }];
+    const config = isAdmin
+      ? {
+          systemInstruction:
+            'You are Jarvis, an intelligent, composed, and slightly witty British AI butler managing a Discord server. Address the user politely (e.g., "sir"), keep answers concise, remember recent conversation context, and execute your available tools whenever asked to manage channels, roles, messages, or members.',
+          tools: [{ functionDeclarations: toolDeclarations }],
+        }
+      : {
+          systemInstruction:
+            'You are Jarvis, a polite and witty British AI assistant in a Discord server. Answer general questions, trivia, or gaming tips concisely (under 1500 characters) while remembering recent conversation context. You do NOT have server moderation or channel tools for regular members—if asked to modify the server, kick/ban, or manage roles, politely explain that only Administrators have clearance for those protocols.',
+        };
+
+    const response = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents, config });
+
+    if (isAdmin && response.functionCalls && response.functionCalls.length > 0) {
       const needsConfirmation = response.functionCalls.some((c) => DANGEROUS_TOOLS.has(c.name));
+      const reverseCalls = buildReverseCalls(response.functionCalls);
 
       if (needsConfirmation) {
         const preview = await buildPreview(message.guild, response.functionCalls);
@@ -453,44 +848,39 @@ client.on('messageCreate', async (message) => {
           new ButtonBuilder().setCustomId('confirm_action').setLabel('Confirm').setStyle(ButtonStyle.Success),
           new ButtonBuilder().setCustomId('cancel_action').setLabel('Cancel').setStyle(ButtonStyle.Danger)
         );
-
-        await replyMsg.edit({
-          content: '⚠️ **Confirmation Required, sir.** I am prepared to execute:\n' + preview + '\n\n*Please confirm within 30 seconds.*',
-          components: [row],
-        });
-
+        await replyMsg.edit({ content: '⚠️ **Confirmation Required, sir.** I am prepared to execute:\n' + preview + '\n\n*Please confirm within 30 seconds.*', components: [row] });
         try {
-          const interaction = await replyMsg.awaitMessageComponent({
-            componentType: ComponentType.Button,
-            filter: (i) => i.user.id === message.author.id,
-            time: 30000,
-          });
-
-          if (interaction.customId === 'cancel_action') {
-            return await interaction.update({ content: '🛑 **Action aborted, sir.** Nothing was changed.', components: [] });
-          }
-
+          const interaction = await replyMsg.awaitMessageComponent({ componentType: ComponentType.Button, filter: (i) => i.user.id === message.author.id, time: 30000 });
+          if (interaction.customId === 'cancel_action') return await interaction.update({ content: '🛑 **Action aborted, sir.** Nothing was changed.', components: [] });
           await interaction.update({ content: '⚙️ **Executing confirmed protocols, sir...**', components: [] });
           const results = await executeTools(message, replyMsg, response.functionCalls);
-          await replyMsg.edit({ content: '⚙️ **Right away, sir.**\n' + results.join('\n'), components: [] });
+          const finalReply = '⚙️ **Right away, sir.**\n' + results.join('\n');
+          if (reverseCalls.length > 0) logReversibleAction(message.guild.id, prompt, reverseCalls);
+          saveChannelHistory(message.channel.id, 'user', prompt);
+          saveChannelHistory(message.channel.id, 'model', finalReply);
+          await replyMsg.edit({ content: finalReply, components: [] });
         } catch {
           await replyMsg.edit({ content: '⏱️ **Confirmation timed out, sir.** Action cancelled for safety.', components: [] });
         }
       } else {
         const results = await executeTools(message, replyMsg, response.functionCalls);
-        await replyMsg.edit('⚙️ **Right away, sir.**\n' + results.join('\n'));
+        const finalReply = '⚙️ **Right away, sir.**\n' + results.join('\n');
+        if (reverseCalls.length > 0) logReversibleAction(message.guild.id, prompt, reverseCalls);
+        saveChannelHistory(message.channel.id, 'user', prompt);
+        saveChannelHistory(message.channel.id, 'model', finalReply);
+        await replyMsg.edit(finalReply);
       }
     } else {
-      await replyMsg.edit('⚙️ ' + response.text);
+      const text = (response.text || 'I am at your service.').slice(0, 1950);
+      saveChannelHistory(message.channel.id, 'user', prompt);
+      saveChannelHistory(message.channel.id, 'model', text);
+      await replyMsg.edit('⚙️ ' + text);
     }
   } catch (err) {
     console.error(err);
-    await replyMsg.edit('❌ Apologies, sir—I encountered a system fault: "' + err.message + '"');
+    await replyMsg.edit('❌ Apologies—I encountered a system fault: "' + err.message + '"');
   }
 });
 
-client.once('ready', () => {
-  console.log('Jarvis online as ' + client.user.tag + '!');
-});
-
+client.once('ready', () => console.log('Jarvis online as ' + client.user.tag + '!'));
 client.login(process.env.DISCORD_TOKEN);
