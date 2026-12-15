@@ -10,6 +10,7 @@ const {
   ButtonStyle,
   ComponentType,
   AuditLogEvent,
+  Partials,
 } = require('discord.js');
 const { GoogleGenAI, Type } = require('@google/genai');
 
@@ -25,7 +26,9 @@ const client = new Client({
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildModeration,
     GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.DirectMessages,
   ],
+  partials: [Partials.Channel],
 });
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -136,11 +139,13 @@ const toolDeclarations = [
   { name: 'server_audit_log', description: 'Fetch recent audit log actions', parameters: { type: Type.OBJECT, properties: { limit: { type: Type.INTEGER } }, required: [] } },
   { name: 'poll_create', description: 'Create a reaction poll with options', parameters: { type: Type.OBJECT, properties: { question: { type: Type.STRING }, options: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ['question', 'options'] } },
   { name: 'send_dm', description: 'Send a direct message to a member', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, message: { type: Type.STRING } }, required: ['user', 'message'] } },
-  { name: 'schedule_announcement', description: 'Schedule an announcement after delayMinutes', parameters: { type: Type.OBJECT, properties: { delayMinutes: { type: Type.INTEGER }, announcement: { type: Type.STRING }, channel: { type: Type.STRING } }, required: ['delayMinutes', 'announcement'] } },
+    { name: 'schedule_announcement', description: 'Schedule an announcement after delayMinutes', parameters: { type: Type.OBJECT, properties: { delayMinutes: { type: Type.INTEGER }, announcement: { type: Type.STRING }, channel: { type: Type.STRING } }, required: ['delayMinutes', 'announcement'] } },
+  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (message, guild, channel, client) when no built-in tool exists for the requested Discord feature', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
 ];
 
-const DANGEROUS_TOOLS = new Set(['delete_channels', 'delete_role', 'kick_member', 'ban_member', 'mass_ban', 'purge_messages', 'mass_assign_role']);
+const DANGEROUS_TOOLS = new Set(['delete_channels', 'delete_role', 'kick_member', 'ban_member', 'mass_ban', 'purge_messages', 'mass_assign_role', 'run_discord_action']);
 const memberWarnings = new Map();
+const dmReplyRoutes = new Map();
 
 async function buildPreview(guild, functionCalls) {
   const lines = [];
@@ -161,6 +166,8 @@ async function buildPreview(guild, functionCalls) {
       lines.push('• **Purge Messages**: Up to ' + args.amount + ' message(s)');
     } else if (call.name === 'mass_assign_role') {
       lines.push('• **Mass Assign Role** "' + args.role + '" to: ' + args.users.join(', '));
+    } else if (call.name === 'run_discord_action') {
+      lines.push('• **Custom Action**: ' + args.summary + '\n```js\n' + args.code.slice(0, 600) + '\n```');
     } else {
       lines.push('• **' + call.name + '**');
     }
@@ -257,27 +264,55 @@ async function executeTools(message, replyMsg, functionCalls) {
       if (!member || !member.voice.channel || !vc) results.push('❌ Member not in voice or voice channel not found.');
       else { await member.voice.setChannel(vc); results.push('🔊 Moved **' + member.user.tag + '** to **' + vc.name + '**'); }
     }
-    if (call.name === 'kick_member') {
+        if (call.name === 'kick_member') {
       const member = await resolveMember(message.guild, args.user);
       if (!member || !member.kickable) results.push('❌ Cannot kick "' + args.user + '" (not found or role too high).');
-      else { await member.kick(args.reason || 'Removed via Jarvis'); results.push('👢 Kicked **' + member.user.tag + '**'); }
+      else {
+        const reason = args.reason || 'Removed via Jarvis';
+        let dmNote = '';
+        try {
+          await member.send('👢 **You were kicked from ' + message.guild.name + '**\n• **Reason:** ' + reason + '\n• **Issued by:** ' + message.author.tag + '\n*(Reply to this DM to message the staff member)*');
+          dmReplyRoutes.set(member.id, { admin: message.author, guildName: message.guild.name });
+          dmNote = ' (DM sent)';
+        } catch { dmNote = ' (DMs closed)'; }
+        await member.kick(reason);
+        results.push('👢 Kicked **' + member.user.tag + '**' + dmNote);
+      }
     }
 
     if (call.name === 'ban_member') {
       const member = await resolveMember(message.guild, args.user);
-      if (member && member.bannable) { await member.ban({ reason: args.reason || 'Banned via Jarvis' }); results.push('🔨 Banned **' + member.user.tag + '**'); }
-      else if (/^\d{17,20}$/.test(args.user.trim())) { await message.guild.members.ban(args.user.trim()); results.push('🔨 Banned ID (' + args.user.trim() + ')'); }
-      else results.push('❌ Cannot ban "' + args.user + '".');
+      const reason = args.reason || 'Banned via Jarvis';
+      if (member && member.bannable) {
+        let dmNote = '';
+        try {
+          await member.send('🔨 **You were banned from ' + message.guild.name + '**\n• **Reason:** ' + reason + '\n• **Issued by:** ' + message.author.tag + '\n*(Reply to this DM to message the staff member)*');
+          dmReplyRoutes.set(member.id, { admin: message.author, guildName: message.guild.name });
+          dmNote = ' (DM sent)';
+        } catch { dmNote = ' (DMs closed)'; }
+        await member.ban({ reason });
+        results.push('🔨 Banned **' + member.user.tag + '**' + dmNote);
+      } else if (/^\d{17,20}$/.test(args.user.trim())) {
+        await message.guild.members.ban(args.user.trim(), { reason });
+        results.push('🔨 Banned ID (' + args.user.trim() + ')');
+      } else results.push('❌ Cannot ban "' + args.user + '".');
     }
 
     if (call.name === 'mass_ban') {
       let count = 0;
+      const reason = args.reason || 'Mass ban via Jarvis';
       for (const u of args.users) {
         const m = await resolveMember(message.guild, u);
-        if (m && m.bannable) { await m.ban({ reason: args.reason || 'Mass ban' }); count++; }
-        else if (/^\d{17,20}$/.test(u.trim())) { await message.guild.members.ban(u.trim()); count++; }
+        if (m && m.bannable) {
+          try { await m.send('🔨 **You were banned from ' + message.guild.name + '**\n• **Reason:** ' + reason + '\n• **Issued by:** ' + message.author.tag); } catch {}
+          await m.ban({ reason });
+          count++;
+        } else if (/^\d{17,20}$/.test(u.trim())) {
+          await message.guild.members.ban(u.trim(), { reason });
+          count++;
+        }
       }
-      results.push('🔨 Mass-banned **' + count + '** account(s).');
+      results.push('🔨 Mass-banned **' + count + '** account(s) (DM notices attempted).');
     }
 
     if (call.name === 'unban_user') {
@@ -291,8 +326,21 @@ async function executeTools(message, replyMsg, functionCalls) {
     if (call.name === 'timeout_member') {
       const member = await resolveMember(message.guild, args.user);
       if (!member || !member.moderatable) results.push('❌ Cannot timeout "' + args.user + '".');
-      else if (args.minutes <= 0) { await member.timeout(null); results.push('🔊 Lifted timeout for **' + member.user.tag + '**'); }
-      else { await member.timeout(Math.min(args.minutes, 40320) * 60000, args.reason || 'Timed out'); results.push('⏳ Timed out **' + member.user.tag + '** for **' + args.minutes + 'm**'); }
+      else if (args.minutes <= 0) {
+        await member.timeout(null);
+        try { await member.send('🔊 **Your timeout in ' + message.guild.name + ' was lifted** by ' + message.author.tag + '.'); } catch {}
+        results.push('🔊 Lifted timeout for **' + member.user.tag + '** (DM sent)');
+      } else {
+        const reason = args.reason || 'Timed out via Jarvis';
+        let dmNote = '';
+        try {
+          await member.send('⏳ **You were timed out in ' + message.guild.name + ' for ' + args.minutes + ' minute(s)**\n• **Reason:** ' + reason + '\n• **Issued by:** ' + message.author.tag + '\n*(Reply to this DM to message the staff member)*');
+          dmReplyRoutes.set(member.id, { admin: message.author, guildName: message.guild.name });
+          dmNote = ' (DM sent)';
+        } catch { dmNote = ' (DMs closed)'; }
+        await member.timeout(Math.min(args.minutes, 40320) * 60000, reason);
+        results.push('⏳ Timed out **' + member.user.tag + '** for **' + args.minutes + 'm**' + dmNote);
+      }
     }
 
     if (call.name === 'set_nickname') {
@@ -386,12 +434,26 @@ async function executeTools(message, replyMsg, functionCalls) {
       results.push('📊 Poll initiated in <#' + message.channel.id + '>');
     }
 
-    if (call.name === 'send_dm') {
+        if (call.name === 'send_dm') {
       const member = await resolveMember(message.guild, args.user);
       if (!member || member.user.bot) results.push('❌ Cannot DM "' + args.user + '".');
       else {
-        try { await member.send('📨 **Message from ' + message.guild.name + ' Staff:**\n' + args.message); results.push('📨 Sent DM to **' + member.user.tag + '**'); }
-        catch { results.push('❌ Could not DM **' + member.user.tag + '** (DMs disabled).'); }
+        try {
+          await member.send('📨 **Message from ' + message.author.tag + ' (' + message.guild.name + '):**\n' + args.message + '\n\n*(Reply directly to this DM to send a response back)*');
+          dmReplyRoutes.set(member.id, { admin: message.author, guildName: message.guild.name });
+          results.push('📨 Sent DM to **' + member.user.tag + '** (2-way replies enabled)');
+        } catch { results.push('❌ Could not DM **' + member.user.tag + '** (DMs disabled).'); }
+      }
+    }
+
+    if (call.name === 'run_discord_action') {
+      try {
+        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+        const fn = new AsyncFunction('message', 'guild', 'channel', 'client', args.code);
+        const out = await fn(message, message.guild, message.channel, client);
+        results.push('⚡ ' + (out || args.summary));
+      } catch (e) {
+        results.push('❌ Custom action error: ' + e.message);
       }
     }
 
@@ -584,6 +646,20 @@ client.on('messageCreate', async (message) => {
   } catch (err) {
     console.error(err);
     await replyMsg.edit('❌ Apologies—system fault: "' + err.message + '"');
+  }
+});
+// --- 2-WAY DM REPLY FORWARDER ---
+client.on('messageCreate', async (dm) => {
+  if (dm.author.bot || dm.guild) return; // Only trigger on Direct Messages
+  const route = dmReplyRoutes.get(dm.author.id);
+  if (!route) {
+    return dm.reply('⚙️ Apologies—I have no active staff conversation on file for your account.').catch(() => {});
+  }
+  try {
+    await route.admin.send('💬 **DM Reply from ' + dm.author.tag + '** *(via ' + route.guildName + ')*:\n' + dm.content);
+    await dm.react('✅');
+  } catch {
+    await dm.reply('❌ Unable to forward your reply (the staff member has DMs closed).').catch(() => {});
   }
 });
 
