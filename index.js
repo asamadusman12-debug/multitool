@@ -141,6 +141,9 @@ const toolDeclarations = [
   { name: 'send_dm', description: 'Send a direct message to a member', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, message: { type: Type.STRING } }, required: ['user', 'message'] } },
     { name: 'schedule_announcement', description: 'Schedule an announcement after delayMinutes', parameters: { type: Type.OBJECT, properties: { delayMinutes: { type: Type.INTEGER }, announcement: { type: Type.STRING }, channel: { type: Type.STRING } }, required: ['delayMinutes', 'announcement'] } },
   { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (message, guild, channel, client) when no built-in tool exists for the requested Discord feature', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
+  { name: 'set_server_rule', description: 'Save a server rule such as kicking or banning at X warnings, or a custom behavioral rule for Jarvis to remember', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
+  { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
+
 ];
 
 const DANGEROUS_TOOLS = new Set(['delete_channels', 'delete_role', 'kick_member', 'ban_member', 'mass_ban', 'purge_messages', 'mass_assign_role', 'run_discord_action']);
@@ -245,7 +248,7 @@ async function executeTools(message, replyMsg, functionCalls) {
       results.push('🧹 Purged **' + deleted.size + '** message(s).');
     }
 
-    if (call.name === 'warn_member') {
+        if (call.name === 'warn_member') {
       const member = await resolveMember(message.guild, args.user);
       if (!member) results.push('❌ Could not locate member "' + args.user + '".');
       else {
@@ -253,8 +256,21 @@ async function executeTools(message, replyMsg, functionCalls) {
         const list = memberWarnings.get(key) || [];
         list.push({ reason: args.reason, date: new Date().toLocaleDateString() });
         memberWarnings.set(key, list);
-        try { await member.send('⚠️ Warning in **' + message.guild.name + '**: ' + args.reason + ' (Total: ' + list.length + ')'); } catch {}
-        results.push('⚠️ Warned **' + member.user.tag + '** (Total: **' + list.length + '**) — *' + args.reason + '*');
+        const rules = serverRules.get(message.guild.id) || {};
+        let autoPunish = '';
+
+        if (rules.warnBan && list.length >= rules.warnBan && member.bannable) {
+          try { await member.send('🔨 **Auto-Banned from ' + message.guild.name + ':** Reached ' + list.length + ' warnings.'); } catch {}
+          await member.ban({ reason: 'Reached ' + list.length + ' warnings (Server Rule)' });
+          autoPunish = ' → 🔨 **Auto-Banned** (hit ' + rules.warnBan + '-warning rule)!';
+        } else if (rules.warnKick && list.length >= rules.warnKick && member.kickable) {
+          try { await member.send('👢 **Auto-Kicked from ' + message.guild.name + ':** Reached ' + list.length + ' warnings.'); } catch {}
+          await member.kick('Reached ' + list.length + ' warnings (Server Rule)');
+          autoPunish = ' → 👢 **Auto-Kicked** (hit ' + rules.warnKick + '-warning rule)!';
+        } else {
+          try { await member.send('⚠️ Warning in **' + message.guild.name + '**: ' + args.reason + ' (Total: ' + list.length + ')'); } catch {}
+        }
+        results.push('⚠️ Warned **' + member.user.tag + '** (Total: **' + list.length + '**) — *' + args.reason + '*' + autoPunish);
       }
     }
 
@@ -445,6 +461,22 @@ async function executeTools(message, replyMsg, functionCalls) {
         } catch { results.push('❌ Could not DM **' + member.user.tag + '** (DMs disabled).'); }
       }
     }
+    if (call.name === 'set_server_rule') {
+      const rules = serverRules.get(message.guild.id) || { notes: [] };
+      if (call.args.ruleType === 'warn_kick' && call.args.threshold) rules.warnKick = call.args.threshold;
+      else if (call.args.ruleType === 'warn_ban' && call.args.threshold) rules.warnBan = call.args.threshold;
+      else rules.notes.push(call.args.ruleText);
+      serverRules.set(message.guild.id, rules);
+      results.push('📜 Saved server rule: **' + call.args.ruleText + '**');
+    }
+
+    if (call.name === 'create_custom_command') {
+      const trig = call.args.trigger.toLowerCase().startsWith('!') ? call.args.trigger.toLowerCase() : '!' + call.args.trigger.toLowerCase();
+      const cmds = customCommands.get(message.guild.id) || new Map();
+      cmds.set(trig, call.args.response);
+      customCommands.set(message.guild.id, cmds);
+      results.push('⚡ Created custom command **`' + trig + '`** (anyone can now use it)');
+    }
 
     if (call.name === 'run_discord_action') {
       try {
@@ -469,6 +501,8 @@ async function executeTools(message, replyMsg, functionCalls) {
 const memberCooldowns = new Map();
 const chatMemory = new Map();
 const actionHistory = new Map();
+const serverRules = new Map();
+const customCommands = new Map();
 
 function getChannelHistory(channelId) {
   const entry = chatMemory.get(channelId);
@@ -505,6 +539,13 @@ function buildReverseCalls(functionCalls) {
   }
   return reverse;
 }
+  if (!message.author.bot && message.guild && message.content.startsWith('!')) {
+    const cmds = customCommands.get(message.guild.id);
+    const triggerWord = message.content.split(/\s+/)[0].toLowerCase();
+    if (cmds && cmds.has(triggerWord)) {
+      return message.reply(cmds.get(triggerWord));
+    }
+  }
 
 client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild || !message.content.startsWith('!ai ')) return;
@@ -519,6 +560,24 @@ client.on('messageCreate', async (message) => {
     return message.reply('⏳ Please wait **' + wait + 's** before using !ai again, sir.');
   }
   memberCooldowns.set(message.author.id, now);
+  // View or clear saved rules & custom commands
+  const cmdLower = prompt.toLowerCase();
+  if (isAdmin && (cmdLower === 'list rules' || cmdLower === 'rules' || cmdLower === 'show rules')) {
+    const r = serverRules.get(message.guild.id) || { notes: [] };
+    const lines = [];
+    if (r.warnKick) lines.push('• **Auto-Kick:** At **' + r.warnKick + '** warnings');
+    if (r.warnBan) lines.push('• **Auto-Ban:** At **' + r.warnBan + '** warnings');
+    if (r.notes && r.notes.length) r.notes.forEach((n, i) => lines.push('• **Rule #' + (i + 1) + ':** ' + n));
+    const cmds = customCommands.get(message.guild.id);
+    if (cmds && cmds.size) lines.push('• **Custom Commands:** ' + Array.from(cmds.keys()).join(', '));
+    return message.reply(lines.length ? '📜 **Active Server Rules & Commands, sir:**\n' + lines.join('\n') : '📜 No active server rules or custom commands on file, sir.');
+  }
+
+  if (isAdmin && (cmdLower === 'clear rules' || cmdLower === 'reset rules')) {
+    serverRules.delete(message.guild.id);
+    customCommands.delete(message.guild.id);
+    return message.reply('🧹 **All saved server rules and custom commands have been cleared, sir.**');
+  }
 
   if (prompt.toLowerCase() === 'help' || prompt.toLowerCase() === 'commands') {
     const memberHelp =
@@ -599,9 +658,20 @@ client.on('messageCreate', async (message) => {
 
     const pastMessages = getChannelHistory(message.channel.id);
     const contents = [...pastMessages, { role: 'user', parts: [{ text: prompt }] }];
+        const activeNotes = (serverRules.get(message.guild.id)?.notes || []).join(' | ');
+    const ruleContext = activeNotes ? ' Active server rules to always follow: ' + activeNotes : '';
     const config = isAdmin
-      ? { systemInstruction: 'You are Jarvis, a composed British AI butler managing a Discord server. Address the user as "sir", keep answers concise, remember context, and use your tools when asked.', tools: [{ functionDeclarations: toolDeclarations }] }
-      : { systemInstruction: 'You are Jarvis, a polite British AI assistant in a Discord server. Answer general questions concisely (under 1500 chars). Explain that only Admins have server management clearance if asked to modify the server.' };
+      ? {
+          systemInstruction:
+            'You are Jarvis, a composed British AI butler managing a Discord server. Address the user as "sir", keep answers concise, remember context, and ONLY call tools when explicitly commanded.' +
+            ruleContext,
+          tools: [{ functionDeclarations: toolDeclarations }],
+        }
+      : {
+          systemInstruction:
+            'You are Jarvis, a polite British AI assistant in a Discord server. Answer general questions concisely (under 1500 chars). Explain that only Admins have server management clearance if asked to modify the server.' +
+            ruleContext,
+        };
 
     const response = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents, config });
 
