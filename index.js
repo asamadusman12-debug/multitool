@@ -143,6 +143,7 @@ const toolDeclarations = [
   { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (message, guild, channel, client) when no built-in tool exists for the requested Discord feature', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
   { name: 'set_server_rule', description: 'Save a server rule such as kicking or banning at X warnings, or a custom behavioral rule for Jarvis to remember', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
   { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
+  { name: 'remove_server_rule', description: 'Remove or clear saved server rules (warn_kick, warn_ban, specific rule number, custom command, or all rules)', parameters: { type: Type.OBJECT, properties: { target: { type: Type.STRING, description: '"all", "warn_kick", "warn_ban", a rule number like "1", or a custom command trigger like "!rules"' } }, required: ['target'] } },
 
 ];
 
@@ -477,17 +478,67 @@ async function executeTools(message, replyMsg, functionCalls) {
       customCommands.set(message.guild.id, cmds);
       results.push('⚡ Created custom command **`' + trig + '`** (anyone can now use it)');
     }
+    if (call.name === 'remove_server_rule') {
+      const t = args.target.toLowerCase().trim();
+      const rules = serverRules.get(message.guild.id) || { notes: [] };
+      const cmds = customCommands.get(message.guild.id) || new Map();
 
-    if (call.name === 'run_discord_action') {
-      try {
-        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-        const fn = new AsyncFunction('message', 'guild', 'channel', 'client', args.code);
-        const out = await fn(message, message.guild, message.channel, client);
-        results.push('⚡ ' + (out || args.summary));
-      } catch (e) {
-        results.push('❌ Custom action error: ' + e.message);
+      if (t === 'all' || t === 'clear') {
+        serverRules.delete(message.guild.id);
+        customCommands.delete(message.guild.id);
+        results.push('🧹 Cleared all saved server rules and custom commands.');
+      } else if (t.includes('kick')) {
+        delete rules.warnKick;
+        serverRules.set(message.guild.id, rules);
+        results.push('🗑️ Removed the **Auto-Kick** warning rule.');
+      } else if (t.includes('ban')) {
+        delete rules.warnBan;
+        serverRules.set(message.guild.id, rules);
+        results.push('🗑️ Removed the **Auto-Ban** warning rule.');
+      } else if (t.startsWith('!')) {
+        cmds.delete(t);
+        results.push('🗑️ Deleted custom command **`' + t + '`**');
+      } else {
+        const idx = parseInt(t.replace(/\D/g, ''), 10) - 1;
+        if (!isNaN(idx) && rules.notes && rules.notes[idx]) {
+          const removed = rules.notes.splice(idx, 1);
+          serverRules.set(message.guild.id, rules);
+          results.push('🗑️ Removed Rule #' + (idx + 1) + ': **' + removed[0] + '**');
+        } else {
+          results.push('❌ Could not find rule "' + args.target + '". Use `!ai rules` to see rule numbers.');
+        }
       }
     }
+
+        if (call.name === 'run_discord_action') {
+      const Discord = require('discord.js');
+      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      const runCode = async (codeStr) => {
+        const fn = new AsyncFunction(
+          'message', 'guild', 'channel', 'client', 'Discord', 'ChannelType', 'PermissionFlagsBits', 'resolveMember', 'resolveRole', 'resolveChannel',
+          codeStr
+        );
+        return await fn(message, message.guild, message.channel, client, Discord, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel);
+      };
+
+      try {
+        const out = await runCode(args.code);
+        results.push('⚡ ' + (out || args.summary));
+      } catch (firstErr) {
+        try {
+          const fixRes = await ai.models.generateContent({
+            model: 'gemini-3.5-flash-lite',
+            contents: 'Fix this discord.js v14 async function body that threw an error. Return ONLY raw valid JavaScript code (no markdown fences). Available variables: message, guild, channel, client, Discord, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel.\n\nBroken code:\n' + args.code + '\n\nError:\n' + firstErr.message,
+          });
+          const fixedCode = (fixRes.text || '').replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim();
+          const out2 = await runCode(fixedCode);
+          results.push('⚡ ' + (out2 || args.summary));
+        } catch (secondErr) {
+          results.push('❌ Custom action failed: ' + secondErr.message);
+        }
+      }
+    }
+
 
     if (call.name === 'schedule_announcement') {
       const mins = Math.min(Math.max(args.delayMinutes, 1), 1440);
