@@ -140,8 +140,8 @@ const toolDeclarations = [
   { name: 'poll_create', description: 'Create a reaction poll with options', parameters: { type: Type.OBJECT, properties: { question: { type: Type.STRING }, options: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ['question', 'options'] } },
   { name: 'send_dm', description: 'Send a direct message to a member', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, message: { type: Type.STRING } }, required: ['user', 'message'] } },
     { name: 'schedule_announcement', description: 'Schedule an announcement after delayMinutes', parameters: { type: Type.OBJECT, properties: { delayMinutes: { type: Type.INTEGER }, announcement: { type: Type.STRING }, channel: { type: Type.STRING } }, required: ['delayMinutes', 'announcement'] } },
-  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (message, guild, channel, client) when no built-in tool exists for the requested Discord feature', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
-  { name: 'set_server_rule', description: 'Save a server rule such as kicking or banning at X warnings, or a custom behavioral rule for Jarvis to remember', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
+  { name: '  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (message, guild, channel, client, serverRules) ONLY when no built-in tool exists. If registering a client.on(event, fn) listener, also push a rule note to serverRules and store cleanup.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
+    { name: 'set_server_rule', description: 'ALWAYS use this first when the user says "make a rule" or sets a server policy (such as warn_kick, warn_ban, or a custom behavioral rule)', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
   { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
   { name: 'remove_server_rule', description: 'Remove or clear saved server rules (warn_kick, warn_ban, specific rule number, custom command, or all rules)', parameters: { type: Type.OBJECT, properties: { target: { type: Type.STRING, description: '"all", "warn_kick", "warn_ban", a rule number like "1", or a custom command trigger like "!rules"' } }, required: ['target'] } },
 
@@ -510,15 +510,33 @@ async function executeTools(message, replyMsg, functionCalls) {
       }
     }
 
-        if (call.name === 'run_discord_action') {
+            if (call.name === 'run_discord_action') {
       const Discord = require('discord.js');
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+      // Track any dynamic client.on(...) listeners so !ai rules and !ai clear rules manage them
+      const trackedClient = new Proxy(client, {
+        get(target, prop) {
+          if (prop === 'on') {
+            return (event, handler) => {
+              target.on(event, handler);
+              const rules = serverRules.get(message.guild.id) || { notes: [], listeners: [] };
+              rules.notes = rules.notes || [];
+              rules.listeners = rules.listeners || [];
+              rules.notes.push('[Auto-Event] ' + args.summary);
+              rules.listeners.push({ event, handler });
+              serverRules.set(message.guild.id, rules);
+            };
+          }
+          return typeof target[prop] === 'function' ? target[prop].bind(target) : target[prop];
+        },
+      });
+
       const runCode = async (codeStr) => {
         const fn = new AsyncFunction(
           'message', 'guild', 'channel', 'client', 'Discord', 'ChannelType', 'PermissionFlagsBits', 'resolveMember', 'resolveRole', 'resolveChannel',
           codeStr
         );
-        return await fn(message, message.guild, message.channel, client, Discord, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel);
+        return await fn(message, message.guild, message.channel, trackedClient, Discord, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel);
       };
 
       try {
@@ -538,6 +556,7 @@ async function executeTools(message, replyMsg, functionCalls) {
         }
       }
     }
+
 
 
     if (call.name === 'schedule_announcement') {
@@ -625,11 +644,16 @@ client.on('messageCreate', async (message) => {
     return message.reply(lines.length ? '📜 **Active Server Rules & Commands, sir:**\n' + lines.join('\n') : '📜 No active server rules or custom commands on file, sir.');
   }
 
-  if (isAdmin && (cmdLower === 'clear rules' || cmdLower === 'reset rules')) {
+   if (isAdmin && (cmdLower === 'clear rules' || cmdLower === 'reset rules')) {
+    const oldRules = serverRules.get(message.guild.id);
+    if (oldRules?.listeners) {
+      oldRules.listeners.forEach(({ event, handler }) => client.off(event, handler));
+    }
     serverRules.delete(message.guild.id);
     customCommands.delete(message.guild.id);
-    return message.reply('🧹 **All saved server rules and custom commands have been cleared, sir.**');
+    return message.reply('🧹 **All saved server rules, event triggers, and custom commands have been cleared, sir.**');
   }
+
 
   if (prompt.toLowerCase() === 'help' || prompt.toLowerCase() === 'commands') {
     const memberHelp =
