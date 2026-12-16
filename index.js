@@ -539,6 +539,8 @@ function buildReverseCalls(functionCalls) {
   }
   return reverse;
 }
+  
+client.on('messageCreate', async (message) => {
   if (!message.author.bot && message.guild && message.content.startsWith('!')) {
     const cmds = customCommands.get(message.guild.id);
     const triggerWord = message.content.split(/\s+/)[0].toLowerCase();
@@ -547,7 +549,6 @@ function buildReverseCalls(functionCalls) {
     }
   }
 
-client.on('messageCreate', async (message) => {
   if (message.author.bot || !message.guild || !message.content.startsWith('!ai ')) return;
   const isAdmin = message.member.permissions.has(PermissionFlagsBits.Administrator);
   const prompt = message.content.slice(4).trim();
