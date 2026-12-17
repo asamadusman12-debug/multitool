@@ -749,7 +749,17 @@ client.on('messageCreate', async (message) => {
             ruleContext,
         };
 
-    const response = await ai.models.generateContent({ model: 'gemini-3.5-flash-lite', contents, config });
+        let response;
+    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+    for (let i = 0; i < modelsToTry.length; i++) {
+      try {
+        response = await ai.models.generateContent({ model: modelsToTry[i], contents, config });
+        break;
+      } catch (apiErr) {
+        if (i === modelsToTry.length - 1) throw apiErr;
+      }
+    }
+
 
     if (isAdmin && response.functionCalls && response.functionCalls.length > 0) {
       const needsConfirm = response.functionCalls.some((c) => DANGEROUS_TOOLS.has(c.name));
