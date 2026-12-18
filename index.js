@@ -615,7 +615,7 @@ async function executeTools(message, replyMsg, functionCalls) {
       } catch (firstErr) {
         try {
           const fixRes = await ai.models.generateContent({
-            model: 'gemini-2.5-flash-lite',
+            model: 'gemini-3.5-flash-lite',
             contents: 'Fix this discord.js v14 async function body that threw an error. Return ONLY raw valid JavaScript code (no markdown fences). Available variables: require, message, guild, channel, client, Discord, EmbedBuilder, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel.\n\nBroken code:\n' + args.code + '\n\nError:\n' + firstErr.message,
           });
           const fixedCode = (fixRes.text || '').replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim();
@@ -847,20 +847,36 @@ client.on('messageCreate', async (message) => {
           thinkingConfig: { thinkingBudget: 512 },
         };
 
-    let response;
+        let response;
     const modelsToTry = isAdmin
-      ? ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
-      : ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+      ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
+      : ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
 
     for (let i = 0; i < modelsToTry.length; i++) {
       try {
-        response = await ai.models.generateContent({ model: modelsToTry[i], contents, config });
+        const modelName = modelsToTry[i];
+        const runConfig = { ...config };
+        // Only apply thinkingConfig to full Flash (lite models run faster and cleaner without it)
+        if (modelName.includes('lite')) delete runConfig.thinkingConfig;
+        response = await ai.models.generateContent({ model: modelName, contents, config: runConfig });
         break;
       } catch (apiErr) {
-        if (i === modelsToTry.length - 1) throw apiErr;
+        if (i === modelsToTry.length - 1) {
+          // Last-resort auto-discovery: fetch any active Flash model from your API key
+          try {
+            const list = await ai.models.list();
+            const activeFlash = list.page?.find((m) => m.name?.includes('flash') && !m.name?.includes('2.5'))?.name?.replace('models/', '');
+            if (activeFlash) {
+              const fallbackCfg = { ...config };
+              delete fallbackCfg.thinkingConfig;
+              response = await ai.models.generateContent({ model: activeFlash, contents, config: fallbackCfg });
+              break;
+            }
+          } catch {}
+          throw apiErr;
+        }
       }
     }
-
 
     if (isAdmin && response.functionCalls && response.functionCalls.length > 0) {
       const needsConfirm = response.functionCalls.some((c) => DANGEROUS_TOOLS.has(c.name));
