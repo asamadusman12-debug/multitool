@@ -11,6 +11,10 @@ const {
   ComponentType,
   AuditLogEvent,
   Partials,
+  EmbedBuilder,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
 } = require('discord.js');
 const { GoogleGenAI, Type } = require('@google/genai');
 
@@ -140,7 +144,11 @@ const toolDeclarations = [
   { name: 'poll_create', description: 'Create a reaction poll with options', parameters: { type: Type.OBJECT, properties: { question: { type: Type.STRING }, options: { type: Type.ARRAY, items: { type: Type.STRING } } }, required: ['question', 'options'] } },
   { name: 'send_dm', description: 'Send a direct message to a member', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, message: { type: Type.STRING } }, required: ['user', 'message'] } },
   { name: 'schedule_announcement', description: 'Schedule an announcement after delayMinutes', parameters: { type: Type.OBJECT, properties: { delayMinutes: { type: Type.INTEGER }, announcement: { type: Type.STRING }, channel: { type: Type.STRING } }, required: ['delayMinutes', 'announcement'] } },
-  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (message, guild, channel, client, serverRules) ONLY when no built-in tool exists. If registering a client.on(event, fn) listener, also push a rule note to serverRules and store cleanup.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
+  { name: 'send_embed', description: 'Send a custom rich embed message to a channel, optionally including an imageUrl or thumbnailUrl', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING }, description: { type: Type.STRING }, color: { type: Type.STRING, description: 'Hex code or color name like Blue, Red, Gold, Purple' }, imageUrl: { type: Type.STRING, description: 'Optional large banner image URL for the embed' }, thumbnailUrl: { type: Type.STRING, description: 'Optional small corner thumbnail URL' }, footer: { type: Type.STRING }, channel: { type: Type.STRING, description: 'Target channel or "current"' } }, required: ['title', 'description'] } },
+  { name: 'set_welcome_message', description: 'Configure an automatic welcome embed (with optional imageUrl) sent to a channel when new members join', parameters: { type: Type.OBJECT, properties: { channel: { type: Type.STRING, description: 'Channel where welcome messages will be sent' }, title: { type: Type.STRING, description: 'Welcome embed title' }, description: { type: Type.STRING, description: 'Welcome text (use {user} to mention the new member and {server} for server name)' }, imageUrl: { type: Type.STRING, description: 'Optional banner image URL' }, color: { type: Type.STRING } }, required: ['channel', 'title', 'description'] } },
+  { name: 'create_ticket_panel', description: 'Create an interactive ticket or verification panel with a button that opens modal questions and creates numbered channels (ticket-1, ticket-2, etc.) inside a category', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING, description: 'Embed title, e.g. Verification Ticket' }, description: { type: Type.STRING, description: 'Instructions shown on the panel' }, buttonLabel: { type: Type.STRING, description: 'Button text, e.g. Open Verification Ticket' }, categoryName: { type: Type.STRING, description: 'Category where ticket-1, ticket-2 channels will open' }, questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Up to 5 questions asked in a popup form before creating the ticket' } }, required: ['title', 'description', 'questions'] } },
+  { name: 'check_warnings', description: 'Check or clear a member warning history without adding a new warning', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, clear: { type: Type.BOOLEAN, description: 'true to wipe their warnings, false to just view them' } }, required: ['user'] } },
+  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (require, message, guild, channel, client, Discord, EmbedBuilder) ONLY when no built-in tool exists. If registering a client.on(event, fn) listener, also push a rule note to serverRules and store cleanup.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
   { name: 'set_server_rule', description: 'ALWAYS use this first when the user says "make a rule" or sets a server policy (such as warn_kick, warn_ban, or a custom behavioral rule)', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
   { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
   { name: 'remove_server_rule', description: 'Remove or clear saved server rules (warn_kick, warn_ban, specific rule number, custom command, or all rules)', parameters: { type: Type.OBJECT, properties: { target: { type: Type.STRING, description: '"all", "warn_kick", "warn_ban", a rule number like "1", or a custom command trigger like "!rules"' } }, required: ['target'] } },
@@ -510,10 +518,72 @@ async function executeTools(message, replyMsg, functionCalls) {
       }
     }
 
-            if (call.name === 'run_discord_action') {
+                if (call.name === 'check_warnings') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '".');
+      else {
+        const key = message.guild.id + ':' + member.id;
+        if (args.clear) {
+          memberWarnings.delete(key);
+          results.push('🧹 Cleared all warnings for **' + member.user.tag + '**.');
+        } else {
+          const list = memberWarnings.get(key) || [];
+          if (!list.length) results.push('✅ **' + member.user.tag + '** has **0** warnings on record.');
+          else results.push('📋 **Warnings for ' + member.user.tag + ' (' + list.length + '):**\n' + list.map((w, i) => (i + 1) + '. ' + w.reason + ' *(' + w.date + ')*').join('\n'));
+        }
+      }
+    }
+
+    if (call.name === 'send_embed') {
+      const colors = { red: '#ED4245', blue: '#3498DB', green: '#57F287', yellow: '#FEE75C', purple: '#9B59B6', gold: '#F1C40F', lightblue: '#87CEEB' };
+      const cKey = args.color ? args.color.toLowerCase().replace(/[\s_-]/g, '') : '';
+      const targetCh = !args.channel || args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel) || message.channel;
+      const embed = new EmbedBuilder()
+        .setTitle(args.title)
+        .setDescription(args.description)
+        .setColor(cKey ? colors[cKey] || args.color : '#3498DB')
+        .setTimestamp();
+      if (args.imageUrl) embed.setImage(args.imageUrl);
+      if (args.thumbnailUrl) embed.setThumbnail(args.thumbnailUrl);
+      if (args.footer) embed.setFooter({ text: args.footer });
+      await targetCh.send({ embeds: [embed] });
+      results.push('🖼️ Sent embed to <#' + targetCh.id + '>');
+    }
+
+    if (call.name === 'set_welcome_message') {
+      const targetCh = args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel) || message.channel;
+      welcomeConfigs.set(message.guild.id, {
+        channelId: targetCh.id,
+        title: args.title,
+        description: args.description,
+        imageUrl: args.imageUrl || null,
+        color: args.color || '#57F287',
+      });
+      results.push('👋 Configured automatic welcome embed in <#' + targetCh.id + '>');
+    }
+
+    if (call.name === 'create_ticket_panel') {
+      const panelId = 'ticket_' + Date.now();
+      const qs = (args.questions || ['Why are you opening this ticket?']).slice(0, 5);
+      ticketConfigs.set(panelId, {
+        categoryName: args.categoryName || 'verification ticket',
+        questions: qs,
+        counter: 0,
+      });
+      const embed = new EmbedBuilder()
+        .setTitle(args.title)
+        .setDescription(args.description)
+        .setColor('#3498DB');
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('open_' + panelId).setLabel(args.buttonLabel || 'Open Ticket').setStyle(ButtonStyle.Primary)
+      );
+      await message.channel.send({ embeds: [embed], components: [row] });
+      results.push('🎫 Created interactive ticket panel (**' + qs.length + ' question(s)**).');
+    }
+
+    if (call.name === 'run_discord_action') {
       const Discord = require('discord.js');
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-      // Track any dynamic client.on(...) listeners so !ai rules and !ai clear rules manage them
       const trackedClient = new Proxy(client, {
         get(target, prop) {
           if (prop === 'on') {
@@ -533,10 +603,10 @@ async function executeTools(message, replyMsg, functionCalls) {
 
       const runCode = async (codeStr) => {
         const fn = new AsyncFunction(
-          'message', 'guild', 'channel', 'client', 'Discord', 'ChannelType', 'PermissionFlagsBits', 'resolveMember', 'resolveRole', 'resolveChannel',
+          'require', 'message', 'guild', 'channel', 'client', 'Discord', 'EmbedBuilder', 'ChannelType', 'PermissionFlagsBits', 'resolveMember', 'resolveRole', 'resolveChannel',
           codeStr
         );
-        return await fn(message, message.guild, message.channel, trackedClient, Discord, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel);
+        return await fn(require, message, message.guild, message.channel, trackedClient, Discord, EmbedBuilder, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel);
       };
 
       try {
@@ -545,8 +615,8 @@ async function executeTools(message, replyMsg, functionCalls) {
       } catch (firstErr) {
         try {
           const fixRes = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: 'Fix this discord.js v14 async function body that threw an error. Return ONLY raw valid JavaScript code (no markdown fences). Available variables: message, guild, channel, client, Discord, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel.\n\nBroken code:\n' + args.code + '\n\nError:\n' + firstErr.message,
+            model: 'gemini-2.5-flash-lite',
+            contents: 'Fix this discord.js v14 async function body that threw an error. Return ONLY raw valid JavaScript code (no markdown fences). Available variables: require, message, guild, channel, client, Discord, EmbedBuilder, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel.\n\nBroken code:\n' + args.code + '\n\nError:\n' + firstErr.message,
           });
           const fixedCode = (fixRes.text || '').replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim();
           const out2 = await runCode(fixedCode);
@@ -556,7 +626,6 @@ async function executeTools(message, replyMsg, functionCalls) {
         }
       }
     }
-
 
 
     if (call.name === 'schedule_announcement') {
@@ -573,6 +642,8 @@ const chatMemory = new Map();
 const actionHistory = new Map();
 const serverRules = new Map();
 const customCommands = new Map();
+const ticketConfigs = new Map();
+const welcomeConfigs = new Map();
 
 function getChannelHistory(channelId) {
   const entry = chatMemory.get(channelId);
@@ -732,25 +803,55 @@ client.on('messageCreate', async (message) => {
       return await replyMsg.edit({ content: replyText, components: [] });
     }
 
-    const pastMessages = getChannelHistory(message.channel.id);
-    const contents = [...pastMessages, { role: 'user', parts: [{ text: prompt }] }];
-        const activeNotes = (serverRules.get(message.guild.id)?.notes || []).join(' | ');
+        const pastMessages = getChannelHistory(message.channel.id);
+    const userParts = [];
+
+    let attachments = Array.from(message.attachments.values());
+    if (!attachments.length && message.reference?.messageId) {
+      const refMsg = await message.channel.messages.fetch(message.reference.messageId).catch(() => null);
+      if (refMsg) attachments = Array.from(refMsg.attachments.values());
+    }
+
+    const imageUrls = [];
+    for (const att of attachments) {
+      if (att.contentType && att.contentType.startsWith('image/')) {
+        imageUrls.push(att.url);
+        try {
+          const imgRes = await fetch(att.url);
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          userParts.push({ inlineData: { data: buf.toString('base64'), mimeType: att.contentType } });
+        } catch (e) {
+          console.error('Image fetch error:', e);
+        }
+      }
+    }
+
+    const urlNote = imageUrls.length ? '\n[Attached Image URL(s): ' + imageUrls.join(', ') + ']' : '';
+    userParts.push({ text: prompt + urlNote });
+    const contents = [...pastMessages, { role: 'user', parts: userParts }];
+
+    const activeNotes = (serverRules.get(message.guild.id)?.notes || []).join(' | ');
     const ruleContext = activeNotes ? ' Active server rules to always follow: ' + activeNotes : '';
     const config = isAdmin
       ? {
           systemInstruction:
-            'You are Jarvis, a composed British AI butler managing a Discord server. Address the user as "sir", keep answers concise, remember context, and ONLY call tools when explicitly commanded.' +
+            'You are Jarvis, an intelligent, composed British AI butler managing a Discord server. Address the user as "sir". BEFORE acting or replying, carefully think through what the admin is actually asking: distinguish between a question/lookup (e.g., "warns @user" means check_warnings, NOT warn_member), a conversation, or an action. If an image is attached, inspect it and use its URL when creating embeds or welcome messages. Double-check your memory of past actions, pick the exact right tool(s), and keep your final reply concise.' +
             ruleContext,
           tools: [{ functionDeclarations: toolDeclarations }],
+          thinkingConfig: { thinkingBudget: 2048 },
         }
       : {
           systemInstruction:
-            'You are Jarvis, a polite British AI assistant in a Discord server. Answer general questions concisely (under 1500 chars). Explain that only Admins have server management clearance if asked to modify the server.' +
+            'You are Jarvis, a polite British AI assistant in a Discord server. Think carefully before answering (and inspect any attached images) so your response is accurate and concise (under 1500 chars). Explain that only Admins have server management clearance if asked to modify the server.' +
             ruleContext,
+          thinkingConfig: { thinkingBudget: 512 },
         };
 
-        let response;
-    const modelsToTry = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+    let response;
+    const modelsToTry = isAdmin
+      ? ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+      : ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+
     for (let i = 0; i < modelsToTry.length; i++) {
       try {
         response = await ai.models.generateContent({ model: modelsToTry[i], contents, config });
@@ -780,7 +881,9 @@ client.on('messageCreate', async (message) => {
           const finalReply = ('⚙️ **Right away, sir.**\n' + results.join('\n')).slice(0, 1950);
           if (reverseCalls.length) logReversibleAction(message.guild.id, prompt, reverseCalls);
           saveChannelHistory(message.channel.id, 'user', prompt);
-          saveChannelHistory(message.channel.id, 'model', finalReply);
+                    const toolSummary = response.functionCalls.map((c) => c.name + '(' + JSON.stringify(c.args) + ')').join(', ');
+          saveChannelHistory(message.channel.id, 'model', finalReply + '\n[Executed: ' + toolSummary + ']');
+
           await replyMsg.edit({ content: finalReply, components: [] });
         } catch {
           await replyMsg.edit({ content: '⏱️ **Confirmation timed out, sir.** Action cancelled.', components: [] });
@@ -790,7 +893,9 @@ client.on('messageCreate', async (message) => {
         const finalReply = ('⚙️ **Right away, sir.**\n' + results.join('\n')).slice(0, 1950);
         if (reverseCalls.length) logReversibleAction(message.guild.id, prompt, reverseCalls);
         saveChannelHistory(message.channel.id, 'user', prompt);
-        saveChannelHistory(message.channel.id, 'model', finalReply);
+                  const toolSummary = response.functionCalls.map((c) => c.name + '(' + JSON.stringify(c.args) + ')').join(', ');
+          saveChannelHistory(message.channel.id, 'model', finalReply + '\n[Executed: ' + toolSummary + ']');
+
         await replyMsg.edit(finalReply);
       }
     } else {
@@ -816,6 +921,88 @@ client.on('messageCreate', async (dm) => {
     await dm.react('✅');
   } catch {
     await dm.reply('❌ Unable to forward your reply (the staff member has DMs closed).').catch(() => {});
+  }
+});
+// --- INTERACTIVE TICKETS & AUTO-WELCOME ---
+client.on('guildMemberAdd', async (member) => {
+  const cfg = welcomeConfigs.get(member.guild.id);
+  if (!cfg) return;
+  const ch = member.guild.channels.cache.get(cfg.channelId);
+  if (!ch) return;
+  const embed = new EmbedBuilder()
+    .setTitle(cfg.title.replace('{user}', member.user.username).replace('{server}', member.guild.name))
+    .setDescription(cfg.description.replace('{user}', '<@' + member.id + '>').replace('{server}', member.guild.name))
+    .setColor(cfg.color)
+    .setThumbnail(member.user.displayAvatarURL())
+    .setTimestamp();
+  if (cfg.imageUrl) embed.setImage(cfg.imageUrl);
+  ch.send({ content: 'Welcome <@' + member.id + '>!', embeds: [embed] }).catch(console.error);
+});
+
+client.on('interactionCreate', async (interaction) => {
+  try {
+    if (interaction.isButton() && interaction.customId.startsWith('open_ticket_')) {
+      const panelId = interaction.customId.replace('open_', '');
+      const cfg = ticketConfigs.get(panelId);
+      if (!cfg) return interaction.reply({ content: '⚠️ This ticket panel has expired after a bot restart. Please ask an Admin to recreate it.', ephemeral: true });
+
+      const modal = new ModalBuilder().setCustomId('submit_' + panelId).setTitle('Ticket Form');
+      cfg.questions.forEach((q, idx) => {
+        const input = new TextInputBuilder()
+          .setCustomId('q_' + idx)
+          .setLabel(q.slice(0, 45))
+          .setStyle(TextInputStyle.Paragraph)
+          .setRequired(true);
+        modal.addComponents(new ActionRowBuilder().addComponents(input));
+      });
+      return await interaction.showModal(modal);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('submit_ticket_')) {
+      const panelId = interaction.customId.replace('submit_', '');
+      const cfg = ticketConfigs.get(panelId);
+      if (!cfg) return interaction.reply({ content: '⚠️ Ticket configuration not found.', ephemeral: true });
+
+      await interaction.deferReply({ ephemeral: true });
+      cfg.counter += 1;
+      const guild = interaction.guild;
+
+      let category = guild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && c.name.toLowerCase().includes(cfg.categoryName.toLowerCase()));
+      if (!category) {
+        category = await guild.channels.create({ name: cfg.categoryName, type: ChannelType.GuildCategory });
+      }
+
+      const ticketCh = await guild.channels.create({
+        name: 'ticket-' + cfg.counter,
+        type: ChannelType.GuildText,
+        parent: category.id,
+        permissionOverwrites: [
+          { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
+          { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
+          { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels] },
+        ],
+      });
+
+      const answersEmbed = new EmbedBuilder()
+        .setTitle('🎫 Ticket #' + cfg.counter + ' — ' + interaction.user.tag)
+        .setColor('#57F287')
+        .setDescription(cfg.questions.map((q, i) => '**' + (i + 1) + '. ' + q + '**\n' + interaction.fields.getTextInputValue('q_' + i)).join('\n\n'))
+        .setTimestamp();
+
+      const closeRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('close_ticket_channel').setLabel('🔒 Close Ticket').setStyle(ButtonStyle.Danger)
+      );
+
+      await ticketCh.send({ content: '<@' + interaction.user.id + '> Welcome! Staff will review your answers shortly.', embeds: [answersEmbed], components: [closeRow] });
+      return await interaction.editReply('✅ Your ticket has been created: <#' + ticketCh.id + '>');
+    }
+
+    if (interaction.isButton() && interaction.customId === 'close_ticket_channel') {
+      await interaction.reply('🔒 Closing ticket in 5 seconds...');
+      setTimeout(() => interaction.channel.delete().catch(() => {}), 5000);
+    }
+  } catch (err) {
+    console.error('Ticket interaction error:', err);
   }
 });
 
