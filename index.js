@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const fs = require('fs');
 const {
   Client,
   GatewayIntentBits,
@@ -148,6 +149,7 @@ const toolDeclarations = [
   { name: 'set_welcome_message', description: 'Configure an automatic welcome embed (with optional imageUrl) sent to a channel when new members join', parameters: { type: Type.OBJECT, properties: { channel: { type: Type.STRING, description: 'Channel where welcome messages will be sent' }, title: { type: Type.STRING, description: 'Welcome embed title' }, description: { type: Type.STRING, description: 'Welcome text (use {user} to mention the new member and {server} for server name)' }, imageUrl: { type: Type.STRING, description: 'Optional banner image URL' }, color: { type: Type.STRING } }, required: ['channel', 'title', 'description'] } },
   { name: 'create_ticket_panel', description: 'Create an interactive ticket or verification panel with a button that opens modal questions and creates numbered channels (ticket-1, ticket-2, etc.) inside a category', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING, description: 'Embed title, e.g. Verification Ticket' }, description: { type: Type.STRING, description: 'Instructions shown on the panel' }, buttonLabel: { type: Type.STRING, description: 'Button text, e.g. Open Verification Ticket' }, categoryName: { type: Type.STRING, description: 'Category where ticket-1, ticket-2 channels will open' }, questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Up to 5 questions asked in a popup form before creating the ticket' } }, required: ['title', 'description', 'questions'] } },
   { name: 'check_warnings', description: 'Check or clear a member warning history without adding a new warning', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, clear: { type: Type.BOOLEAN, description: 'true to wipe their warnings, false to just view them' } }, required: ['user'] } },
+  { name: 'user_info', description: 'Check a member account age, join date, roles, warning count, and mutual servers shared with this bot', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING, description: 'Username, @mention, or User ID' } }, required: ['user'] } },
   { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (require, message, guild, channel, client, Discord, EmbedBuilder) ONLY when no built-in tool exists. If registering a client.on(event, fn) listener, also push a rule note to serverRules and store cleanup.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
   { name: 'set_server_rule', description: 'ALWAYS use this first when the user says "make a rule" or sets a server policy (such as warn_kick, warn_ban, or a custom behavioral rule)', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
   { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
@@ -156,9 +158,40 @@ const toolDeclarations = [
 ];
 
 const DANGEROUS_TOOLS = new Set(['delete_channels', 'delete_role', 'kick_member', 'ban_member', 'mass_ban', 'purge_messages', 'mass_assign_role', 'run_discord_action']);
+const DATA_FILE = './bot_data.json';
 const memberWarnings = new Map();
 const dmReplyRoutes = new Map();
+const serverRules = new Map();
+const customCommands = new Map();
+const ticketConfigs = new Map();
+const welcomeConfigs = new Map();
 
+function saveData() {
+  try {
+    const obj = {
+      warnings: Array.from(memberWarnings.entries()),
+      rules: Array.from(serverRules.entries()).map(([k, v]) => [k, { warnKick: v.warnKick, warnBan: v.warnBan, notes: v.notes || [] }]),
+      commands: Array.from(customCommands.entries()).map(([k, v]) => [k, Array.from(v.entries())]),
+      tickets: Array.from(ticketConfigs.entries()),
+      welcomes: Array.from(welcomeConfigs.entries()),
+    };
+    fs.writeFileSync(DATA_FILE, JSON.stringify(obj, null, 2));
+  } catch (e) { console.error('Save data error:', e); }
+}
+
+function loadData() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const obj = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    (obj.warnings || []).forEach(([k, v]) => memberWarnings.set(k, v));
+    (obj.rules || []).forEach(([k, v]) => serverRules.set(k, v));
+    (obj.commands || []).forEach(([k, v]) => customCommands.set(k, new Map(v)));
+    (obj.tickets || []).forEach(([k, v]) => ticketConfigs.set(k, v));
+    (obj.welcomes || []).forEach(([k, v]) => welcomeConfigs.set(k, v));
+    console.log('Loaded saved bot data successfully.');
+  } catch (e) { console.error('Load data error:', e); }
+}
+loadData();
 async function buildPreview(guild, functionCalls) {
   const lines = [];
   for (const call of functionCalls) {
@@ -257,7 +290,7 @@ async function executeTools(message, replyMsg, functionCalls) {
       results.push('🧹 Purged **' + deleted.size + '** message(s).');
     }
 
-        if (call.name === 'warn_member') {
+            if (call.name === 'warn_member') {
       const member = await resolveMember(message.guild, args.user);
       if (!member) results.push('❌ Could not locate member "' + args.user + '".');
       else {
@@ -265,6 +298,7 @@ async function executeTools(message, replyMsg, functionCalls) {
         const list = memberWarnings.get(key) || [];
         list.push({ reason: args.reason, date: new Date().toLocaleDateString() });
         memberWarnings.set(key, list);
+        saveData();
         const rules = serverRules.get(message.guild.id) || {};
         let autoPunish = '';
 
@@ -282,6 +316,7 @@ async function executeTools(message, replyMsg, functionCalls) {
         results.push('⚠️ Warned **' + member.user.tag + '** (Total: **' + list.length + '**) — *' + args.reason + '*' + autoPunish);
       }
     }
+
 
     if (call.name === 'move_member') {
       const member = await resolveMember(message.guild, args.user);
@@ -470,12 +505,13 @@ async function executeTools(message, replyMsg, functionCalls) {
         } catch { results.push('❌ Could not DM **' + member.user.tag + '** (DMs disabled).'); }
       }
     }
-    if (call.name === 'set_server_rule') {
+        if (call.name === 'set_server_rule') {
       const rules = serverRules.get(message.guild.id) || { notes: [] };
       if (call.args.ruleType === 'warn_kick' && call.args.threshold) rules.warnKick = call.args.threshold;
       else if (call.args.ruleType === 'warn_ban' && call.args.threshold) rules.warnBan = call.args.threshold;
       else rules.notes.push(call.args.ruleText);
       serverRules.set(message.guild.id, rules);
+      saveData();
       results.push('📜 Saved server rule: **' + call.args.ruleText + '**');
     }
 
@@ -484,8 +520,10 @@ async function executeTools(message, replyMsg, functionCalls) {
       const cmds = customCommands.get(message.guild.id) || new Map();
       cmds.set(trig, call.args.response);
       customCommands.set(message.guild.id, cmds);
+      saveData();
       results.push('⚡ Created custom command **`' + trig + '`** (anyone can now use it)');
     }
+
     if (call.name === 'remove_server_rule') {
       const t = args.target.toLowerCase().trim();
       const rules = serverRules.get(message.guild.id) || { notes: [] };
@@ -494,23 +532,28 @@ async function executeTools(message, replyMsg, functionCalls) {
       if (t === 'all' || t === 'clear') {
         serverRules.delete(message.guild.id);
         customCommands.delete(message.guild.id);
+        saveData();
         results.push('🧹 Cleared all saved server rules and custom commands.');
       } else if (t.includes('kick')) {
         delete rules.warnKick;
         serverRules.set(message.guild.id, rules);
+        saveData();
         results.push('🗑️ Removed the **Auto-Kick** warning rule.');
       } else if (t.includes('ban')) {
         delete rules.warnBan;
         serverRules.set(message.guild.id, rules);
+        saveData();
         results.push('🗑️ Removed the **Auto-Ban** warning rule.');
       } else if (t.startsWith('!')) {
         cmds.delete(t);
+        saveData();
         results.push('🗑️ Deleted custom command **`' + t + '`**');
       } else {
         const idx = parseInt(t.replace(/\D/g, ''), 10) - 1;
         if (!isNaN(idx) && rules.notes && rules.notes[idx]) {
           const removed = rules.notes.splice(idx, 1);
           serverRules.set(message.guild.id, rules);
+          saveData();
           results.push('🗑️ Removed Rule #' + (idx + 1) + ': **' + removed[0] + '**');
         } else {
           results.push('❌ Could not find rule "' + args.target + '". Use `!ai rules` to see rule numbers.');
@@ -518,13 +561,35 @@ async function executeTools(message, replyMsg, functionCalls) {
       }
     }
 
-                if (call.name === 'check_warnings') {
+
+                    if (call.name === 'user_info') {
+      const member = await resolveMember(message.guild, args.user);
+      if (!member) results.push('❌ Could not locate member "' + args.user + '".');
+      else {
+        const created = '<t:' + Math.floor(member.user.createdTimestamp / 1000) + ':R>';
+        const joined = '<t:' + Math.floor(member.joinedTimestamp / 1000) + ':R>';
+        const roles = member.roles.cache.filter((r) => r.id !== message.guild.id).map((r) => r.name).join(', ') || 'None';
+        const warns = (memberWarnings.get(message.guild.id + ':' + member.id) || []).length;
+        const shared = client.guilds.cache.filter((g) => g.members.cache.has(member.id)).map((g) => g.name).join(', ') || message.guild.name;
+        results.push(
+          '🪪 **Profile for ' + member.user.tag + ':**\n' +
+          '• **Account Created:** ' + created + '\n' +
+          '• **Joined Server:** ' + joined + '\n' +
+          '• **Roles:** ' + roles + '\n' +
+          '• **Warnings:** ' + warns + '\n' +
+          '• **Shared Bot Servers:** ' + shared
+        );
+      }
+    }
+
+    if (call.name === 'check_warnings') {
       const member = await resolveMember(message.guild, args.user);
       if (!member) results.push('❌ Could not locate member "' + args.user + '".');
       else {
         const key = message.guild.id + ':' + member.id;
         if (args.clear) {
           memberWarnings.delete(key);
+          saveData();
           results.push('🧹 Cleared all warnings for **' + member.user.tag + '**.');
         } else {
           const list = memberWarnings.get(key) || [];
@@ -559,6 +624,7 @@ async function executeTools(message, replyMsg, functionCalls) {
         imageUrl: args.imageUrl || null,
         color: args.color || '#57F287',
       });
+      saveData();
       results.push('👋 Configured automatic welcome embed in <#' + targetCh.id + '>');
     }
 
@@ -570,6 +636,7 @@ async function executeTools(message, replyMsg, functionCalls) {
         questions: qs,
         counter: 0,
       });
+      saveData();
       const embed = new EmbedBuilder()
         .setTitle(args.title)
         .setDescription(args.description)
@@ -640,10 +707,7 @@ async function executeTools(message, replyMsg, functionCalls) {
 const memberCooldowns = new Map();
 const chatMemory = new Map();
 const actionHistory = new Map();
-const serverRules = new Map();
-const customCommands = new Map();
-const ticketConfigs = new Map();
-const welcomeConfigs = new Map();
+
 
 function getChannelHistory(channelId) {
   const entry = chatMemory.get(channelId);
@@ -957,10 +1021,14 @@ client.on('guildMemberAdd', async (member) => {
 
 client.on('interactionCreate', async (interaction) => {
   try {
-    if (interaction.isButton() && interaction.customId.startsWith('open_ticket_')) {
+        if (interaction.isButton() && interaction.customId.startsWith('open_ticket_')) {
       const panelId = interaction.customId.replace('open_', '');
-      const cfg = ticketConfigs.get(panelId);
-      if (!cfg) return interaction.reply({ content: '⚠️ This ticket panel has expired after a bot restart. Please ask an Admin to recreate it.', ephemeral: true });
+      let cfg = ticketConfigs.get(panelId);
+      if (!cfg) {
+        cfg = { categoryName: 'verification ticket', questions: ['What is your username and reason for joining?'], counter: 0 };
+        ticketConfigs.set(panelId, cfg);
+        saveData();
+      }
 
       const modal = new ModalBuilder().setCustomId('submit_' + panelId).setTitle('Ticket Form');
       cfg.questions.forEach((q, idx) => {
@@ -976,11 +1044,15 @@ client.on('interactionCreate', async (interaction) => {
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('submit_ticket_')) {
       const panelId = interaction.customId.replace('submit_', '');
-      const cfg = ticketConfigs.get(panelId);
-      if (!cfg) return interaction.reply({ content: '⚠️ Ticket configuration not found.', ephemeral: true });
+      let cfg = ticketConfigs.get(panelId);
+      if (!cfg) {
+        cfg = { categoryName: 'verification ticket', questions: ['What is your username and reason for joining?'], counter: 0 };
+        ticketConfigs.set(panelId, cfg);
+      }
 
       await interaction.deferReply({ ephemeral: true });
       cfg.counter += 1;
+      saveData();
       const guild = interaction.guild;
 
       let category = guild.channels.cache.find((c) => c.type === ChannelType.GuildCategory && c.name.toLowerCase().includes(cfg.categoryName.toLowerCase()));
