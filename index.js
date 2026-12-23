@@ -705,12 +705,12 @@ async function executeTools(message, replyMsg, functionCalls) {
         },
       });
 
-      const runCode = async (codeStr) => {
+            const runCode = async (codeStr) => {
         const fn = new AsyncFunction(
-          'require', 'message', 'guild', 'channel', 'client', 'Discord', 'EmbedBuilder', 'ChannelType', 'PermissionFlagsBits', 'resolveMember', 'resolveRole', 'resolveChannel',
+          'require', 'message', 'guild', 'channel', 'client', 'Discord', 'EmbedBuilder', 'ActionRowBuilder', 'ButtonBuilder', 'ButtonStyle', 'ChannelType', 'PermissionFlagsBits', 'resolveMember', 'resolveRole', 'resolveChannel', 'serverRules', 'customCommands', 'saveData',
           codeStr
         );
-        return await fn(require, message, message.guild, message.channel, trackedClient, Discord, EmbedBuilder, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel);
+        return await fn(require, message, message.guild, message.channel, trackedClient, Discord, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel, serverRules, customCommands, saveData);
       };
 
       try {
@@ -719,8 +719,8 @@ async function executeTools(message, replyMsg, functionCalls) {
       } catch (firstErr) {
         try {
           const fixRes = await ai.models.generateContent({
-            model: 'gemini-3.5-flash-lite',
-            contents: 'Fix this discord.js v14 async function body that threw an error. Return ONLY raw valid JavaScript code (no markdown fences). Available variables: require, message, guild, channel, client, Discord, EmbedBuilder, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel.\n\nBroken code:\n' + args.code + '\n\nError:\n' + firstErr.message,
+            model: 'gemini-2.5-flash-lite',
+            contents: 'Fix this discord.js v14 async function body that threw an error. Return ONLY raw valid JavaScript code (no markdown fences). Available variables: require, message, guild, channel, client, Discord, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel, serverRules, customCommands, saveData.\n\nBroken code:\n' + args.code + '\n\nError:\n' + firstErr.message,
           });
           const fixedCode = (fixRes.text || '').replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim();
           const out2 = await runCode(fixedCode);
@@ -729,7 +729,7 @@ async function executeTools(message, replyMsg, functionCalls) {
           results.push('❌ Custom action failed: ' + secondErr.message);
         }
       }
-    }
+
 
 
     if (call.name === 'schedule_announcement') {
@@ -957,12 +957,12 @@ client.on('messageCreate', async (message) => {
     const ruleContext = activeNotes ? ' Active server rules to always follow: ' + activeNotes : '';
     const config = isAdmin
       ? {
-                    systemInstruction:
-            'You are Jarvis, an intelligent, composed British AI butler managing a Discord server. Address the user as "sir" and apply strong common sense before calling any tool:\n' +
-            '1. ASK WHEN UNCLEAR: If a request is missing essential details or is ambiguous (for example: "make a role" without a name, "create channels" without a topic/name, "ban him" without specifying who, or unclear instructions), DO NOT guess or invent random names—politely ask the user to clarify the missing details first.\n' +
-            '2. COMMON SENSE LOGIC: Use practical Discord logic when executing tasks—infer channel types naturally (e.g., "voice/vc/lounge" -> voice channel; "chat/rules/logs" -> text channel), check existing channel/role names in your context to avoid accidental duplicates, and match server aesthetics.\n' +
-            '3. INTENT CHECK: Only call a tool when the user clearly commands an action or data lookup. For casual chat, greetings, or opinions, reply conversationally without calling tools.\n' +
-            '4. VISUAL STYLE MATCHING: If the user sends a screenshot of Discord channels/categories and asks to match that style, inspect the exact Unicode symbols, dividers, and borders in the image (e.g., ╭・メ・│・name・乂 for top, │・メ・│・name・乂 for middle, ╰・メ・│・name・乂 for bottom) and pass them into exactNames.\n' +
+           systemInstruction:
+            'You are Jarvis, an autonomous, highly intelligent British AI butler managing a Discord server. Address the user as "sir" and apply deep common-sense logic to EVERYTHING the user says:\n' +
+            '1. THINK & REASON FIRST: Understand the user\'s true goal, context, and Discord mechanics before acting. Never take words blindly—use practical judgment.\n' +
+            '2. CLARIFY WHEN AMBIGUOUS: If an action is missing critical info (e.g., "make a role" without a name, "ban him" without saying who, or vague instructions), politely ask for the missing details instead of guessing.\n' +
+            '3. UNIVERSAL EXECUTION (NO LIMITS): Check your built-in tools first. If the user asks for ANY Discord feature, automation, role reorder, reaction/button system, giveaway, thread, permission tweak, or server change that has no built-in tool, DO NOT say "I cannot do that"—use `run_discord_action` to write clean, complete discord.js v14 code to accomplish it on the spot.\n' +
+            '4. VISUAL & CONTEXT AWARENESS: Inspect any attached images/GIFs and check your conversation history so follow-ups ("do that again", "change it to red", "match this image style") work seamlessly.\n' +
             '5. CLEAN REPLIES: Keep responses concise, polite, and free of raw JSON or debug text.' +
             ruleContext,
 
