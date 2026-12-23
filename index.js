@@ -725,10 +725,11 @@ async function executeTools(message, replyMsg, functionCalls) {
           const fixedCode = (fixRes.text || '').replace(/```[a-z]*\n?/gi, '').replace(/```/g, '').trim();
           const out2 = await runCode(fixedCode);
           results.push('⚡ ' + (out2 || args.summary));
-        } catch (secondErr) {
+         } catch (secondErr) {
           results.push('❌ Custom action failed: ' + secondErr.message);
         }
       }
+    }
 
 
 
