@@ -197,36 +197,6 @@ function loadData() {
 }
 loadData();
 
-const autoRoles = new Map();
-
-function saveData() {
-  try {
-    const obj = {
-      warnings: Array.from(memberWarnings.entries()),
-      rules: Array.from(serverRules.entries()).map(([k, v]) => [k, { warnKick: v.warnKick, warnBan: v.warnBan, notes: v.notes || [] }]),
-      commands: Array.from(customCommands.entries()).map(([k, v]) => [k, Array.from(v.entries())]),
-      tickets: Array.from(ticketConfigs.entries()),
-      welcomes: Array.from(welcomeConfigs.entries()),
-      autoRoles: Array.from(autoRoles.entries()),
-    };
-    fs.writeFileSync(DATA_FILE, JSON.stringify(obj, null, 2));
-  } catch (e) { console.error('Save data error:', e); }
-}
-
-function loadData() {
-  try {
-    if (!fs.existsSync(DATA_FILE)) return;
-    const obj = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    (obj.warnings || []).forEach(([k, v]) => memberWarnings.set(k, v));
-    (obj.rules || []).forEach(([k, v]) => serverRules.set(k, v));
-    (obj.commands || []).forEach(([k, v]) => customCommands.set(k, new Map(v)));
-    (obj.tickets || []).forEach(([k, v]) => ticketConfigs.set(k, v));
-    (obj.welcomes || []).forEach(([k, v]) => welcomeConfigs.set(k, v));
-    (obj.autoRoles || []).forEach(([k, v]) => autoRoles.set(k, v));
-    console.log('Loaded saved bot data successfully.');
-  } catch (e) { console.error('Load data error:', e); }
-}
-loadData();
 
 async function buildPreview(guild, functionCalls) {
   const lines = [];
