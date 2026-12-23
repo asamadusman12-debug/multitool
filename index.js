@@ -147,6 +147,7 @@ const toolDeclarations = [
   { name: 'schedule_announcement', description: 'Schedule an announcement after delayMinutes', parameters: { type: Type.OBJECT, properties: { delayMinutes: { type: Type.INTEGER }, announcement: { type: Type.STRING }, channel: { type: Type.STRING } }, required: ['delayMinutes', 'announcement'] } },
   { name: 'send_embed', description: 'Send a custom rich embed message to a channel, optionally including an imageUrl or thumbnailUrl', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING }, description: { type: Type.STRING }, color: { type: Type.STRING, description: 'Hex code or color name like Blue, Red, Gold, Purple' }, imageUrl: { type: Type.STRING, description: 'Optional large banner image URL for the embed' }, thumbnailUrl: { type: Type.STRING, description: 'Optional small corner thumbnail URL' }, footer: { type: Type.STRING }, channel: { type: Type.STRING, description: 'Target channel or "current"' } }, required: ['title', 'description'] } },
   { name: 'set_welcome_message', description: 'Configure an automatic welcome embed (with optional imageUrl) sent to a channel when new members join', parameters: { type: Type.OBJECT, properties: { channel: { type: Type.STRING, description: 'Channel where welcome messages will be sent' }, title: { type: Type.STRING, description: 'Welcome embed title' }, description: { type: Type.STRING, description: 'Welcome text (use {user} to mention the new member and {server} for server name)' }, imageUrl: { type: Type.STRING, description: 'Optional banner image URL' }, color: { type: Type.STRING } }, required: ['channel', 'title', 'description'] } },
+  { name: 'set_auto_role', description: 'Set, create, or disable an automatic role given to new human members when they join the server', parameters: { type: Type.OBJECT, properties: { role: { type: Type.STRING, description: 'Role name, @mention, ID, or "disable" to turn off auto-role' }, color: { type: Type.STRING, description: 'Optional color if the role does not exist yet and needs to be created' } }, required: ['role'] } },
   { name: 'create_ticket_panel', description: 'Create an interactive ticket or verification panel with a button that opens modal questions and creates numbered channels (ticket-1, ticket-2, etc.) inside a category', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING, description: 'Embed title, e.g. Verification Ticket' }, description: { type: Type.STRING, description: 'Instructions shown on the panel' }, buttonLabel: { type: Type.STRING, description: 'Button text, e.g. Open Verification Ticket' }, categoryName: { type: Type.STRING, description: 'Category where ticket-1, ticket-2 channels will open' }, questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Up to 5 questions asked in a popup form before creating the ticket' } }, required: ['title', 'description', 'questions'] } },
   { name: 'check_warnings', description: 'Check or clear a member warning history without adding a new warning', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, clear: { type: Type.BOOLEAN, description: 'true to wipe their warnings, false to just view them' } }, required: ['user'] } },
   { name: 'user_info', description: 'Check a member account age, join date, roles, warning count, and mutual servers shared with this bot', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING, description: 'Username, @mention, or User ID' } }, required: ['user'] } },
@@ -165,6 +166,7 @@ const serverRules = new Map();
 const customCommands = new Map();
 const ticketConfigs = new Map();
 const welcomeConfigs = new Map();
+const autoRoles = new Map();
 
 function saveData() {
   try {
@@ -174,6 +176,7 @@ function saveData() {
       commands: Array.from(customCommands.entries()).map(([k, v]) => [k, Array.from(v.entries())]),
       tickets: Array.from(ticketConfigs.entries()),
       welcomes: Array.from(welcomeConfigs.entries()),
+      autoRoles: Array.from(autoRoles.entries()),
     };
     fs.writeFileSync(DATA_FILE, JSON.stringify(obj, null, 2));
   } catch (e) { console.error('Save data error:', e); }
@@ -188,10 +191,43 @@ function loadData() {
     (obj.commands || []).forEach(([k, v]) => customCommands.set(k, new Map(v)));
     (obj.tickets || []).forEach(([k, v]) => ticketConfigs.set(k, v));
     (obj.welcomes || []).forEach(([k, v]) => welcomeConfigs.set(k, v));
+    (obj.autoRoles || []).forEach(([k, v]) => autoRoles.set(k, v));
     console.log('Loaded saved bot data successfully.');
   } catch (e) { console.error('Load data error:', e); }
 }
 loadData();
+
+const autoRoles = new Map();
+
+function saveData() {
+  try {
+    const obj = {
+      warnings: Array.from(memberWarnings.entries()),
+      rules: Array.from(serverRules.entries()).map(([k, v]) => [k, { warnKick: v.warnKick, warnBan: v.warnBan, notes: v.notes || [] }]),
+      commands: Array.from(customCommands.entries()).map(([k, v]) => [k, Array.from(v.entries())]),
+      tickets: Array.from(ticketConfigs.entries()),
+      welcomes: Array.from(welcomeConfigs.entries()),
+      autoRoles: Array.from(autoRoles.entries()),
+    };
+    fs.writeFileSync(DATA_FILE, JSON.stringify(obj, null, 2));
+  } catch (e) { console.error('Save data error:', e); }
+}
+
+function loadData() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const obj = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    (obj.warnings || []).forEach(([k, v]) => memberWarnings.set(k, v));
+    (obj.rules || []).forEach(([k, v]) => serverRules.set(k, v));
+    (obj.commands || []).forEach(([k, v]) => customCommands.set(k, new Map(v)));
+    (obj.tickets || []).forEach(([k, v]) => ticketConfigs.set(k, v));
+    (obj.welcomes || []).forEach(([k, v]) => welcomeConfigs.set(k, v));
+    (obj.autoRoles || []).forEach(([k, v]) => autoRoles.set(k, v));
+    console.log('Loaded saved bot data successfully.');
+  } catch (e) { console.error('Load data error:', e); }
+}
+loadData();
+
 async function buildPreview(guild, functionCalls) {
   const lines = [];
   for (const call of functionCalls) {
@@ -634,6 +670,30 @@ async function executeTools(message, replyMsg, functionCalls) {
       saveData();
       results.push('👋 Configured automatic welcome embed in <#' + targetCh.id + '>');
     }
+   
+    if (call.name === 'set_auto_role') {
+      if (args.role.toLowerCase() === 'disable' || args.role.toLowerCase() === 'off' || args.role.toLowerCase() === 'none') {
+        autoRoles.delete(message.guild.id);
+        saveData();
+        results.push('🛑 Disabled automatic join role.');
+      } else {
+        let role = resolveRole(message.guild, args.role);
+        let createdNote = '';
+        if (!role) {
+          const colors = { red: '#ED4245', blue: '#3498DB', green: '#57F287', yellow: '#FEE75C', purple: '#9B59B6', lightblue: '#87CEEB', brown: '#8B4513' };
+          const cKey = args.color ? args.color.toLowerCase().replace(/[\s_-]/g, '') : '';
+          role = await message.guild.roles.create({ name: args.role, color: cKey ? colors[cKey] || args.color : undefined });
+          createdNote = ' *(created new role)*';
+        }
+        if (!role.editable) {
+          results.push('❌ Cannot use **@' + role.name + '** as auto-role (move my bot role above it in Server Settings -> Roles).');
+        } else {
+          autoRoles.set(message.guild.id, role.id);
+          saveData();
+          results.push('🎭 Set **@' + role.name + '** as the automatic role for new members' + createdNote + '.');
+        }
+      }
+    }
 
     if (call.name === 'create_ticket_panel') {
       const panelId = 'ticket_' + Date.now();
@@ -1028,6 +1088,13 @@ client.on('messageCreate', async (dm) => {
 });
 // --- INTERACTIVE TICKETS & AUTO-WELCOME ---
 client.on('guildMemberAdd', async (member) => {
+    if (!member.user.bot) {
+    const autoRoleId = autoRoles.get(member.guild.id);
+    if (autoRoleId) {
+      const role = member.guild.roles.cache.get(autoRoleId);
+      if (role && role.editable) await member.roles.add(role).catch(console.error);
+    }
+  }
   const cfg = welcomeConfigs.get(member.guild.id);
   if (!cfg) return;
   const ch = member.guild.channels.cache.get(cfg.channelId);
