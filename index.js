@@ -148,10 +148,10 @@ const toolDeclarations = [
   { name: 'send_embed', description: 'Send a custom rich embed message to a channel, optionally including an imageUrl or thumbnailUrl', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING }, description: { type: Type.STRING }, color: { type: Type.STRING, description: 'Hex code or color name like Blue, Red, Gold, Purple' }, imageUrl: { type: Type.STRING, description: 'Optional large banner image URL for the embed' }, thumbnailUrl: { type: Type.STRING, description: 'Optional small corner thumbnail URL' }, footer: { type: Type.STRING }, channel: { type: Type.STRING, description: 'Target channel or "current"' } }, required: ['title', 'description'] } },
   { name: 'set_welcome_message', description: 'Configure an automatic welcome embed (with optional imageUrl) sent to a channel when new members join', parameters: { type: Type.OBJECT, properties: { channel: { type: Type.STRING, description: 'Channel where welcome messages will be sent' }, title: { type: Type.STRING, description: 'Welcome embed title' }, description: { type: Type.STRING, description: 'Welcome text (use {user} to mention the new member and {server} for server name)' }, imageUrl: { type: Type.STRING, description: 'Optional banner image URL' }, color: { type: Type.STRING } }, required: ['channel', 'title', 'description'] } },
   { name: 'set_auto_role', description: 'Set, create, or disable an automatic role given to new human members when they join the server', parameters: { type: Type.OBJECT, properties: { role: { type: Type.STRING, description: 'Role name, @mention, ID, or "disable" to turn off auto-role' }, color: { type: Type.STRING, description: 'Optional color if the role does not exist yet and needs to be created' } }, required: ['role'] } },
-  { name: 'create_ticket_panel', description: 'Create an interactive ticket or verification panel with a button that opens modal questions and creates numbered channels (ticket-1, ticket-2, etc.) inside a category', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING, description: 'Embed title, e.g. Verification Ticket' }, description: { type: Type.STRING, description: 'Instructions shown on the panel' }, buttonLabel: { type: Type.STRING, description: 'Button text, e.g. Open Verification Ticket' }, categoryName: { type: Type.STRING, description: 'Category where ticket-1, ticket-2 channels will open' }, questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Up to 5 questions asked in a popup form before creating the ticket' } }, required: ['title', 'description', 'questions'] } },
+  { name: 'create_ticket_panel', description: 'Create an interactive ticket or verification panel with a button that opens modal questions and creates numbered channels (ticket-1, ticket-2, etc.)', parameters: { type: Type.OBJECT, properties: { title: { type: Type.STRING, description: 'Embed title' }, description: { type: Type.STRING, description: 'Instructions shown on the panel' }, buttonLabel: { type: Type.STRING, description: 'Button text' }, categoryName: { type: Type.STRING, description: 'Category where ticket channels will open' }, questions: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Up to 5 questions asked in a popup form' }, allowedRoles: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Optional list of role names, @mentions, or IDs that can view the created ticket channel (use ["everyone"] to make public)' }, pingRoles: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Optional list of role names, @mentions, or IDs to ping when a ticket opens' } }, required: ['title', 'description', 'questions'] } },
   { name: 'check_warnings', description: 'Check or clear a member warning history without adding a new warning', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING }, clear: { type: Type.BOOLEAN, description: 'true to wipe their warnings, false to just view them' } }, required: ['user'] } },
   { name: 'user_info', description: 'Check a member account age, join date, roles, warning count, and mutual servers shared with this bot', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING, description: 'Username, @mention, or User ID' } }, required: ['user'] } },
-  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (require, message, guild, channel, client, Discord, EmbedBuilder) ONLY when no built-in tool exists. If registering a client.on(event, fn) listener, also push a rule note to serverRules and store cleanup.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body using discord.js v14 objects: message, guild, channel, client. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
+  { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (require, message, guild, channel, client, Discord, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel, serverRules, customCommands, saveData). When creating a custom !command that targets a user (e.g. !verify @user), use msg.content.toLowerCase().startsWith("!verify") and resolve the target via msg.mentions.members.first() || await resolveMember(msg.guild, arg) rather than msg.member, and check msg.member.permissions.has(PermissionFlagsBits.Administrator) for staff commands.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
   { name: 'set_server_rule', description: 'ALWAYS use this first when the user says "make a rule" or sets a server policy (such as warn_kick, warn_ban, or a custom behavioral rule)', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
   { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
   { name: 'remove_server_rule', description: 'Remove or clear saved server rules (warn_kick, warn_ban, specific rule number, custom command, or all rules)', parameters: { type: Type.OBJECT, properties: { target: { type: Type.STRING, description: '"all", "warn_kick", "warn_ban", a rule number like "1", or a custom command trigger like "!rules"' } }, required: ['target'] } },
@@ -665,19 +665,31 @@ async function executeTools(message, replyMsg, functionCalls) {
       }
     }
 
-    if (call.name === 'create_ticket_panel') {
+       if (call.name === 'create_ticket_panel') {
       const panelId = 'ticket_' + Date.now();
       const qs = (args.questions || ['Why are you opening this ticket?']).slice(0, 5);
+      const allowedRoleIds = [];
+      let publicToEveryone = false;
+      for (const r of args.allowedRoles || []) {
+        if (r.toLowerCase().includes('everyone')) publicToEveryone = true;
+        else { const resolved = resolveRole(message.guild, r); if (resolved) allowedRoleIds.push(resolved.id); }
+      }
+      const pingRoleIds = [];
+      for (const r of args.pingRoles || []) {
+        const resolved = resolveRole(message.guild, r);
+        if (resolved) pingRoleIds.push(resolved.id);
+      }
+
       ticketConfigs.set(panelId, {
-        categoryName: args.categoryName || 'verification ticket',
+        categoryName: args.categoryName || 'tickets',
         questions: qs,
         counter: 0,
+        publicToEveryone,
+        allowedRoleIds,
+        pingRoleIds,
       });
       saveData();
-      const embed = new EmbedBuilder()
-        .setTitle(args.title)
-        .setDescription(args.description)
-        .setColor('#3498DB');
+      const embed = new EmbedBuilder().setTitle(args.title).setDescription(args.description).setColor('#3498DB');
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('open_' + panelId).setLabel(args.buttonLabel || 'Open Ticket').setStyle(ButtonStyle.Primary)
       );
@@ -1121,15 +1133,26 @@ client.on('interactionCreate', async (interaction) => {
         category = await guild.channels.create({ name: cfg.categoryName, type: ChannelType.GuildCategory });
       }
 
+            const overwrites = [
+        { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
+        { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels] },
+      ];
+      if (cfg.publicToEveryone) {
+        overwrites.push({ id: guild.roles.everyone.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
+      } else {
+        overwrites.push({ id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] });
+        for (const rId of cfg.allowedRoleIds || []) {
+          if (guild.roles.cache.has(rId)) {
+            overwrites.push({ id: rId, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] });
+          }
+        }
+      }
+
       const ticketCh = await guild.channels.create({
         name: 'ticket-' + cfg.counter,
         type: ChannelType.GuildText,
         parent: category.id,
-        permissionOverwrites: [
-          { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
-          { id: interaction.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory] },
-          { id: client.user.id, allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ManageChannels] },
-        ],
+        permissionOverwrites: overwrites,
       });
 
       const answersEmbed = new EmbedBuilder()
@@ -1142,7 +1165,12 @@ client.on('interactionCreate', async (interaction) => {
         new ButtonBuilder().setCustomId('close_ticket_channel').setLabel('🔒 Close Ticket').setStyle(ButtonStyle.Danger)
       );
 
-      await ticketCh.send({ content: '<@' + interaction.user.id + '> Welcome! Staff will review your answers shortly.', embeds: [answersEmbed], components: [closeRow] });
+      const rolePings = (cfg.pingRoleIds || []).map((id) => '<@&' + id + '>').join(' ');
+      await ticketCh.send({
+        content: '<@' + interaction.user.id + '> ' + rolePings + ' Welcome! Staff will review your answers shortly.',
+        embeds: [answersEmbed],
+        components: [closeRow],
+      });
       return await interaction.editReply('✅ Your ticket has been created: <#' + ticketCh.id + '>');
     }
 
