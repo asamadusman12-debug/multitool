@@ -153,7 +153,7 @@ const toolDeclarations = [
   { name: 'user_info', description: 'Check a member account age, join date, roles, warning count, and mutual servers shared with this bot', parameters: { type: Type.OBJECT, properties: { user: { type: Type.STRING, description: 'Username, @mention, or User ID' } }, required: ['user'] } },
   { name: 'run_discord_action', description: 'Write and execute custom discord.js v14 async code using (require, message, guild, channel, client, Discord, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits, resolveMember, resolveRole, resolveChannel, serverRules, customCommands, saveData). When creating a custom !command that targets a user (e.g. !verify @user), use msg.content.toLowerCase().startsWith("!verify") and resolve the target via msg.mentions.members.first() || await resolveMember(msg.guild, arg) rather than msg.member, and check msg.member.permissions.has(PermissionFlagsBits.Administrator) for staff commands.', parameters: { type: Type.OBJECT, properties: { summary: { type: Type.STRING, description: 'Plain English summary of what the code does' }, code: { type: Type.STRING, description: 'Valid async JavaScript body. Return a short confirmation string.' } }, required: ['summary', 'code'] } },
   { name: 'set_server_rule', description: 'ALWAYS use this first when the user says "make a rule" or sets a server policy (such as warn_kick, warn_ban, or a custom behavioral rule)', parameters: { type: Type.OBJECT, properties: { ruleType: { type: Type.STRING, description: '"warn_kick", "warn_ban", or "custom_note"' }, threshold: { type: Type.INTEGER, description: 'Number of warnings for warn_kick or warn_ban' }, ruleText: { type: Type.STRING, description: 'Plain text description of the rule' } }, required: ['ruleType', 'ruleText'] } },
-  { name: 'create_custom_command', description: 'Create a new instant chat command (e.g. !rules or !ip) that Jarvis responds to automatically', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !rules' }, response: { type: Type.STRING, description: 'The message Jarvis should reply with when triggered' } }, required: ['trigger', 'response'] } },
+  { name: 'create_custom_command', description: 'Create a custom !command (e.g. !verify, !rules, !vip) that replies with text AND/OR adds/removes roles on a mentioned target user (or the sender if no user is mentioned). Always prefer this over run_discord_action when creating custom !commands.', parameters: { type: Type.OBJECT, properties: { trigger: { type: Type.STRING, description: 'Command trigger starting with ! such as !verify' }, response: { type: Type.STRING, description: 'Reply message (can use {user} for target user mention)' }, addRoles: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Optional list of role names, @mentions, or IDs to add to the target user' }, removeRoles: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Optional list of role names, @mentions, or IDs to remove from the target user' }, adminOnly: { type: Type.BOOLEAN, description: 'true if only Administrators can trigger this command (default true if modifying roles)' } }, required: ['trigger', 'response'] } },
   { name: 'remove_server_rule', description: 'Remove or clear saved server rules (warn_kick, warn_ban, specific rule number, custom command, or all rules)', parameters: { type: Type.OBJECT, properties: { target: { type: Type.STRING, description: '"all", "warn_kick", "warn_ban", a rule number like "1", or a custom command trigger like "!rules"' } }, required: ['target'] } },
 
 ];
@@ -528,14 +528,19 @@ async function executeTools(message, replyMsg, functionCalls) {
       results.push('📜 Saved server rule: **' + call.args.ruleText + '**');
     }
 
-    if (call.name === 'create_custom_command') {
-      const trig = call.args.trigger.toLowerCase().startsWith('!') ? call.args.trigger.toLowerCase() : '!' + call.args.trigger.toLowerCase();
+       if (call.name === 'create_custom_command') {
+      const trig = args.trigger.toLowerCase().startsWith('!') ? args.trigger.toLowerCase() : '!' + args.trigger.toLowerCase();
+      const addRoleIds = (args.addRoles || []).map((r) => resolveRole(message.guild, r)?.id).filter(Boolean);
+      const removeRoleIds = (args.removeRoles || []).map((r) => resolveRole(message.guild, r)?.id).filter(Boolean);
+      const adminOnly = args.adminOnly !== undefined ? args.adminOnly : (addRoleIds.length > 0 || removeRoleIds.length > 0);
+
       const cmds = customCommands.get(message.guild.id) || new Map();
-      cmds.set(trig, call.args.response);
+      cmds.set(trig, { response: args.response, addRoleIds, removeRoleIds, adminOnly });
       customCommands.set(message.guild.id, cmds);
       saveData();
-      results.push('⚡ Created custom command **`' + trig + '`** (anyone can now use it)');
+      results.push('⚡ Created custom command **`' + trig + '`**' + (addRoleIds.length || removeRoleIds.length ? ' *(with automatic role updates, saved permanently)*' : ''));
     }
+
 
     if (call.name === 'remove_server_rule') {
       const t = args.target.toLowerCase().trim();
@@ -799,8 +804,30 @@ client.on('messageCreate', async (message) => {
   if (!message.author.bot && message.guild && message.content.startsWith('!')) {
     const cmds = customCommands.get(message.guild.id);
     const triggerWord = message.content.split(/\s+/)[0].toLowerCase();
-       if (cmds && cmds.has(triggerWord)) {
-      return message.reply({ content: cmds.get(triggerWord), allowedMentions: { parse: [] } });
+           if (cmds && cmds.has(triggerWord)) {
+      const cmdData = cmds.get(triggerWord);
+      if (typeof cmdData === 'string') {
+        return message.reply({ content: cmdData, allowedMentions: { parse: [] } });
+      }
+      const isCmdAdmin = message.member?.permissions.has(PermissionFlagsBits.Administrator);
+      if (cmdData.adminOnly && !isCmdAdmin) {
+        return message.reply('❌ Only Administrators can use `' + triggerWord + '`.');
+      }
+      const argText = message.content.slice(triggerWord.length).trim();
+      const targetMember = argText ? await resolveMember(message.guild, argText) : message.member;
+      if (!targetMember) {
+        return message.reply('❌ Could not find member "' + argText + '".');
+      }
+      for (const rId of cmdData.addRoleIds || []) {
+        const r = message.guild.roles.cache.get(rId);
+        if (r && r.editable) await targetMember.roles.add(r).catch(console.error);
+      }
+      for (const rId of cmdData.removeRoleIds || []) {
+        const r = message.guild.roles.cache.get(rId);
+        if (r && r.editable) await targetMember.roles.remove(r).catch(console.error);
+      }
+      const replyText = (cmdData.response || '✅ Done!').replace(/\{user\}/gi, '<@' + targetMember.id + '>');
+      return message.reply({ content: replyText });
     }
   }
 
