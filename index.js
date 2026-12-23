@@ -118,7 +118,7 @@ async function handleNukeCheck(guild, auditType, label) {
 client.on('channelDelete', (ch) => { if (ch.guild) handleNukeCheck(ch.guild, AuditLogEvent.ChannelDelete, 'channel'); });
 client.on('roleDelete', (role) => { if (role.guild) handleNukeCheck(role.guild, AuditLogEvent.RoleDelete, 'role'); });
 const toolDeclarations = [
-  { name: 'create_channels', description: 'Create text, voice, or category channels', parameters: { type: Type.OBJECT, properties: { prefix: { type: Type.STRING }, count: { type: Type.INTEGER }, channelType: { type: Type.STRING } }, required: ['prefix', 'count'] } },
+  { name: 'create_channels', description: 'Create text, voice, or category channels. Use exactNames array when creating channels with custom Unicode/aesthetic symbols or specific individual names.', parameters: { type: Type.OBJECT, properties: { prefix: { type: Type.STRING, description: 'Base name if creating numbered channels' }, count: { type: Type.INTEGER, description: 'Number of channels (default 1)' }, exactNames: { type: Type.ARRAY, items: { type: Type.STRING }, description: 'Optional list of exact channel names to create (preserves Unicode borders/symbols like ・ │ ╭ ╰ 乂)' }, channelType: { type: Type.STRING, description: '"text", "voice", or "category"' } }, required: ['count'] } },
   { name: 'delete_channels', description: 'Delete channels starting with a prefix', parameters: { type: Type.OBJECT, properties: { prefix: { type: Type.STRING } }, required: ['prefix'] } },
   { name: 'rename_channel', description: 'Rename an existing channel', parameters: { type: Type.OBJECT, properties: { channel: { type: Type.STRING }, newName: { type: Type.STRING } }, required: ['channel', 'newName'] } },
   { name: 'move_channel', description: 'Move a channel into a category', parameters: { type: Type.OBJECT, properties: { channel: { type: Type.STRING }, category: { type: Type.STRING } }, required: ['channel', 'category'] } },
@@ -225,15 +225,22 @@ async function executeTools(message, replyMsg, functionCalls) {
     const args = call.args;
 
     if (call.name === 'create_channels') {
-      const count = Math.min(Math.max(args.count || 1, 1), 20);
       const t = args.channelType?.toLowerCase();
       const chType = t === 'voice' ? ChannelType.GuildVoice : t === 'category' ? ChannelType.GuildCategory : ChannelType.GuildText;
       const parent = t === 'category' ? null : message.channel.parentId;
-      for (let i = 1; i <= count; i++) {
-        const ch = await message.guild.channels.create({ name: count === 1 ? args.prefix : args.prefix + '-' + i, type: chType, parent });
+      const namesToMake = Array.isArray(args.exactNames) && args.exactNames.length > 0
+        ? args.exactNames.slice(0, 20)
+        : Array.from({ length: Math.min(Math.max(args.count || 1, 1), 20) }, (_, i) =>
+            (args.count || 1) === 1 ? args.prefix : args.prefix + '-' + (i + 1)
+          );
+
+      for (const rawName of namesToMake) {
+        const cleanName = t === 'category' ? rawName : rawName.replace(/\s+/g, '-');
+        const ch = await message.guild.channels.create({ name: cleanName, type: chType, parent });
         results.push('✅ Created ' + (t === 'voice' ? '🔊' : t === 'category' ? '📁' : '#') + ch.name);
       }
     }
+
 
     if (call.name === 'delete_channels') {
       const channels = message.guild.channels.cache.filter((c) => c.name.toLowerCase().startsWith(args.prefix.toLowerCase()));
@@ -749,8 +756,8 @@ client.on('messageCreate', async (message) => {
   if (!message.author.bot && message.guild && message.content.startsWith('!')) {
     const cmds = customCommands.get(message.guild.id);
     const triggerWord = message.content.split(/\s+/)[0].toLowerCase();
-    if (cmds && cmds.has(triggerWord)) {
-      return message.reply(cmds.get(triggerWord));
+       if (cmds && cmds.has(triggerWord)) {
+      return message.reply({ content: cmds.get(triggerWord), allowedMentions: { parse: [] } });
     }
   }
 
@@ -790,20 +797,34 @@ client.on('messageCreate', async (message) => {
   }
 
 
-  if (prompt.toLowerCase() === 'help' || prompt.toLowerCase() === 'commands') {
+   if (prompt.toLowerCase() === 'help' || prompt.toLowerCase() === 'commands') {
+    const guildCmds = customCommands.get(message.guild.id);
+    const customList = guildCmds && guildCmds.size
+      ? '\n• **Server Custom Commands:** ' + Array.from(guildCmds.keys()).map((c) => '`' + c + '`').join(', ')
+      : '';
+
     const memberHelp =
       '⚙️ **Jarvis Command Directory**\n' +
-      '• **General AI Chat:** !ai <any question>\n' +
-      '• **Rock, Paper, Scissors:** !ai play rps\n' +
-      '• **Number Guess (1–5):** !ai play guess';
+      '• **General AI Chat & Vision:** `!ai <any question>` *(supports images & GIFs)*\n' +
+      '• **Rock, Paper, Scissors:** `!ai play rps`\n' +
+      '• **Number Guess (1–5):** `!ai play guess`' +
+      customList;
+
+    if (!isAdmin) return message.reply(memberHelp);
+
+    const dynamicTools = toolDeclarations
+      .map((t) => '`' + t.name + '`')
+      .join(', ');
+
     const adminHelp =
-      '\n\n🛡️ **Administrator Protocols:**\n' +
-      '• **Channels:** create, delete, rename, move, clone, lock/unlock, slowmode, set topic\n' +
-      '• **Moderation:** warn, timeout, kick, ban, mass ban, unban, move voice, nickname\n' +
-      '• **Roles:** create (25+ colors), delete, add/remove, mass assign, list members, edit permissions\n' +
-      '• **Utilities:** purge, send DM, create poll, schedule announcement, audit log, undo';
-    return message.reply(isAdmin ? memberHelp + adminHelp : memberHelp);
+      '\n\n🛡️ **Administrator Protocols (' + toolDeclarations.length + ' Active Tools):**\n' +
+      dynamicTools +
+      '\n\n📋 **Built-in Admin Shortcuts:** `undo`, `rules`, `clear rules`\n' +
+      '*(Simply speak naturally after `!ai`—e.g., `!ai create a welcome embed` or `!ai info @user`)*';
+
+    return message.reply((memberHelp + adminHelp).slice(0, 1950));
   }
+
 
   const gameCmd = prompt.toLowerCase();
   if (gameCmd === 'play rps' || gameCmd === 'rps' || gameCmd === 'rock paper scissors') {
@@ -876,7 +897,7 @@ client.on('messageCreate', async (message) => {
       if (refMsg) attachments = Array.from(refMsg.attachments.values());
     }
 
-    const imageUrls = [];
+        const imageUrls = [];
     for (const att of attachments) {
       if (att.contentType && att.contentType.startsWith('image/')) {
         imageUrls.push(att.url);
@@ -890,7 +911,15 @@ client.on('messageCreate', async (message) => {
       }
     }
 
-    const urlNote = imageUrls.length ? '\n[Attached Image URL(s): ' + imageUrls.join(', ') + ']' : '';
+    // Extract any pasted GIF, Tenor, Giphy, or image links in the prompt
+    const urlMatches = prompt.match(/https?:\/\/[^\s<>]+/gi) || [];
+    for (const rawUrl of urlMatches) {
+      if (/\.(gif|png|jpe?g|webp)(\?.*)?$/i.test(rawUrl) || /tenor\.com|giphy\.com|discordapp\.net|discordapp\.com/i.test(rawUrl)) {
+        if (!imageUrls.includes(rawUrl)) imageUrls.push(rawUrl);
+      }
+    }
+
+    const urlNote = imageUrls.length ? '\n[Media/GIF URL(s) to use for imageUrl: ' + imageUrls.join(', ') + ']' : '';
     userParts.push({ text: prompt + urlNote });
     const contents = [...pastMessages, { role: 'user', parts: userParts }];
 
@@ -898,49 +927,42 @@ client.on('messageCreate', async (message) => {
     const ruleContext = activeNotes ? ' Active server rules to always follow: ' + activeNotes : '';
     const config = isAdmin
       ? {
-          systemInstruction:
-            'You are Jarvis, an intelligent, composed British AI butler managing a Discord server. Address the user as "sir". BEFORE acting or replying, carefully think through what the admin is actually asking: distinguish between a question/lookup (e.g., "warns @user" means check_warnings, NOT warn_member), a conversation, or an action. If an image is attached, inspect it and use its URL when creating embeds or welcome messages. Double-check your memory of past actions, pick the exact right tool(s), and keep your final reply concise.' +
+                    systemInstruction:
+            'You are Jarvis, an intelligent, composed British AI butler managing a Discord server. Address the user as "sir" and apply strong common sense before calling any tool:\n' +
+            '1. ASK WHEN UNCLEAR: If a request is missing essential details or is ambiguous (for example: "make a role" without a name, "create channels" without a topic/name, "ban him" without specifying who, or unclear instructions), DO NOT guess or invent random names—politely ask the user to clarify the missing details first.\n' +
+            '2. COMMON SENSE LOGIC: Use practical Discord logic when executing tasks—infer channel types naturally (e.g., "voice/vc/lounge" -> voice channel; "chat/rules/logs" -> text channel), check existing channel/role names in your context to avoid accidental duplicates, and match server aesthetics.\n' +
+            '3. INTENT CHECK: Only call a tool when the user clearly commands an action or data lookup. For casual chat, greetings, or opinions, reply conversationally without calling tools.\n' +
+            '4. VISUAL STYLE MATCHING: If the user sends a screenshot of Discord channels/categories and asks to match that style, inspect the exact Unicode symbols, dividers, and borders in the image (e.g., ╭・メ・│・name・乂 for top, │・メ・│・name・乂 for middle, ╰・メ・│・name・乂 for bottom) and pass them into exactNames.\n' +
+            '5. CLEAN REPLIES: Keep responses concise, polite, and free of raw JSON or debug text.' +
             ruleContext,
+
           tools: [{ functionDeclarations: toolDeclarations }],
-          thinkingConfig: { thinkingBudget: 2048 },
         }
       : {
           systemInstruction:
-            'You are Jarvis, a polite British AI assistant in a Discord server. Think carefully before answering (and inspect any attached images) so your response is accurate and concise (under 1500 chars). Explain that only Admins have server management clearance if asked to modify the server.' +
+            'You are Jarvis, a polite British AI assistant in a Discord server. Answer general questions concisely (under 1500 chars) and inspect any attached images. Explain that only Admins have server management clearance if asked to modify the server.' +
             ruleContext,
-          thinkingConfig: { thinkingBudget: 512 },
         };
 
-        let response;
-    const modelsToTry = isAdmin
-      ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
-      : ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+    let response;
+    const modelsToTry = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'];
 
     for (let i = 0; i < modelsToTry.length; i++) {
       try {
         const modelName = modelsToTry[i];
-        const runConfig = { ...config };
-        // Only apply thinkingConfig to full Flash (lite models run faster and cleaner without it)
-        if (modelName.includes('lite')) delete runConfig.thinkingConfig;
-        response = await ai.models.generateContent({ model: modelName, contents, config: runConfig });
+        const timeoutPromise = new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('Model timed out after 8s')), 8000)
+        );
+        response = await Promise.race([
+          ai.models.generateContent({ model: modelName, contents, config }),
+          timeoutPromise,
+        ]);
         break;
       } catch (apiErr) {
-        if (i === modelsToTry.length - 1) {
-          // Last-resort auto-discovery: fetch any active Flash model from your API key
-          try {
-            const list = await ai.models.list();
-            const activeFlash = list.page?.find((m) => m.name?.includes('flash') && !m.name?.includes('2.5'))?.name?.replace('models/', '');
-            if (activeFlash) {
-              const fallbackCfg = { ...config };
-              delete fallbackCfg.thinkingConfig;
-              response = await ai.models.generateContent({ model: activeFlash, contents, config: fallbackCfg });
-              break;
-            }
-          } catch {}
-          throw apiErr;
-        }
+        if (i === modelsToTry.length - 1) throw apiErr;
       }
     }
+
 
     if (isAdmin && response.functionCalls && response.functionCalls.length > 0) {
       const needsConfirm = response.functionCalls.some((c) => DANGEROUS_TOOLS.has(c.name));
@@ -961,8 +983,9 @@ client.on('messageCreate', async (message) => {
           const finalReply = ('⚙️ **Right away, sir.**\n' + results.join('\n')).slice(0, 1950);
           if (reverseCalls.length) logReversibleAction(message.guild.id, prompt, reverseCalls);
           saveChannelHistory(message.channel.id, 'user', prompt);
-                    const toolSummary = response.functionCalls.map((c) => c.name + '(' + JSON.stringify(c.args) + ')').join(', ');
-          saveChannelHistory(message.channel.id, 'model', finalReply + '\n[Executed: ' + toolSummary + ']');
+                             const toolSummary = response.functionCalls.map((c) => c.name).join(', ');
+          saveChannelHistory(message.channel.id, 'model', finalReply + ' (Tools used: ' + toolSummary + ')');
+
 
           await replyMsg.edit({ content: finalReply, components: [] });
         } catch {
@@ -973,8 +996,8 @@ client.on('messageCreate', async (message) => {
         const finalReply = ('⚙️ **Right away, sir.**\n' + results.join('\n')).slice(0, 1950);
         if (reverseCalls.length) logReversibleAction(message.guild.id, prompt, reverseCalls);
         saveChannelHistory(message.channel.id, 'user', prompt);
-                  const toolSummary = response.functionCalls.map((c) => c.name + '(' + JSON.stringify(c.args) + ')').join(', ');
-          saveChannelHistory(message.channel.id, 'model', finalReply + '\n[Executed: ' + toolSummary + ']');
+                            const toolSummary = response.functionCalls.map((c) => c.name).join(', ');
+          saveChannelHistory(message.channel.id, 'model', finalReply + ' (Tools used: ' + toolSummary + ')');
 
         await replyMsg.edit(finalReply);
       }
