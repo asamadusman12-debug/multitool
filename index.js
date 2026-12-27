@@ -551,6 +551,7 @@ async function executeTools(message, replyMsg, functionCalls) {
         if (rules.listeners) rules.listeners.forEach(({ event, handler }) => client.off(event, handler));
         serverRules.delete(message.guild.id);
         customCommands.delete(message.guild.id);
+        savedEvents.length = 0;
         saveData();
         results.push('🧹 Cleared all saved server rules, live event listeners, and custom commands.');
       } else if (t.includes('kick')) {
@@ -912,6 +913,8 @@ client.on('messageCreate', async (message) => {
     }
     serverRules.delete(message.guild.id);
     customCommands.delete(message.guild.id);
+    savedEvents.length = 0;
+    saveData();
     return message.reply('🧹 **All saved server rules, event triggers, and custom commands have been cleared, sir.**');
   }
 
