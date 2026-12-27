@@ -542,16 +542,17 @@ async function executeTools(message, replyMsg, functionCalls) {
     }
 
 
-    if (call.name === 'remove_server_rule') {
+       if (call.name === 'remove_server_rule') {
       const t = args.target.toLowerCase().trim();
-      const rules = serverRules.get(message.guild.id) || { notes: [] };
+      const rules = serverRules.get(message.guild.id) || { notes: [], listeners: [] };
       const cmds = customCommands.get(message.guild.id) || new Map();
 
       if (t === 'all' || t === 'clear') {
+        if (rules.listeners) rules.listeners.forEach(({ event, handler }) => client.off(event, handler));
         serverRules.delete(message.guild.id);
         customCommands.delete(message.guild.id);
         saveData();
-        results.push('🧹 Cleared all saved server rules and custom commands.');
+        results.push('🧹 Cleared all saved server rules, live event listeners, and custom commands.');
       } else if (t.includes('kick')) {
         delete rules.warnKick;
         serverRules.set(message.guild.id, rules);
@@ -562,22 +563,68 @@ async function executeTools(message, replyMsg, functionCalls) {
         serverRules.set(message.guild.id, rules);
         saveData();
         results.push('🗑️ Removed the **Auto-Ban** warning rule.');
-      } else if (t.startsWith('!')) {
+      } else if (t.startsWith('!') && cmds.has(t)) {
         cmds.delete(t);
+        customCommands.set(message.guild.id, cmds);
         saveData();
         results.push('🗑️ Deleted custom command **`' + t + '`**');
       } else {
-        const idx = parseInt(t.replace(/\D/g, ''), 10) - 1;
-        if (!isNaN(idx) && rules.notes && rules.notes[idx]) {
-          const removed = rules.notes.splice(idx, 1);
+        const cleanQuery = t.replace(/^!/, '');
+        const idx = /^\d+$/.test(cleanQuery) ? parseInt(cleanQuery, 10) - 1 : -1;
+        let removedCount = 0;
+
+        // Remove by exact rule number (e.g. "1" or "rule 2")
+        if (idx >= 0 && rules.notes && rules.notes[idx]) {
+          const noteText = rules.notes[idx];
+          rules.notes.splice(idx, 1);
+          if (noteText.startsWith('[Auto-Event]') && rules.listeners) {
+            const summaryMatch = noteText.replace('[Auto-Event] ', '');
+            const lIdx = rules.listeners.findIndex((l) => l.summary === summaryMatch);
+            if (lIdx !== -1) {
+              client.off(rules.listeners[lIdx].event, rules.listeners[lIdx].handler);
+              rules.listeners.splice(lIdx, 1);
+            }
+          }
+          removedCount++;
+          results.push('🗑️ Removed Rule #' + (idx + 1) + ': **' + noteText + '**');
+        } else if (rules.notes && rules.notes.length) {
+          // Or remove any rule/event matching a keyword like "afk"
+          const remainingNotes = [];
+          for (const note of rules.notes) {
+            if (note.toLowerCase().includes(cleanQuery)) {
+              removedCount++;
+              if (note.startsWith('[Auto-Event]') && rules.listeners) {
+                const summaryMatch = note.replace('[Auto-Event] ', '');
+                const lIdx = rules.listeners.findIndex((l) => l.summary === summaryMatch);
+                if (lIdx !== -1) {
+                  client.off(rules.listeners[lIdx].event, rules.listeners[lIdx].handler);
+                  rules.listeners.splice(lIdx, 1);
+                }
+              }
+            } else {
+              remainingNotes.push(note);
+            }
+          }
+          rules.notes = remainingNotes;
+          if (removedCount > 0) results.push('🗑️ Removed **' + removedCount + '** rule(s)/event(s) matching **`' + cleanQuery + '`** and stopped their listeners.');
+        }
+
+        if (cmds.has('!' + cleanQuery)) {
+          cmds.delete('!' + cleanQuery);
+          customCommands.set(message.guild.id, cmds);
+          removedCount++;
+          results.push('🗑️ Deleted custom command **`!' + cleanQuery + '`**');
+        }
+
+        if (removedCount > 0) {
           serverRules.set(message.guild.id, rules);
           saveData();
-          results.push('🗑️ Removed Rule #' + (idx + 1) + ': **' + removed[0] + '**');
         } else {
-          results.push('❌ Could not find rule "' + args.target + '". Use `!ai rules` to see rule numbers.');
+          results.push('❌ Could not find rule or command "' + args.target + '". Use `!ai rules` to see active numbers.');
         }
       }
     }
+
 
 
                     if (call.name === 'user_info') {
@@ -617,18 +664,19 @@ async function executeTools(message, replyMsg, functionCalls) {
       }
     }
 
-    if (call.name === 'send_embed') {
+        if (call.name === 'send_embed') {
       const colors = { red: '#ED4245', blue: '#3498DB', green: '#57F287', yellow: '#FEE75C', purple: '#9B59B6', gold: '#F1C40F', lightblue: '#87CEEB' };
       const cKey = args.color ? args.color.toLowerCase().replace(/[\s_-]/g, '') : '';
       const targetCh = !args.channel || args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel) || message.channel;
+      const cleanDesc = (args.description || '').replace(/\\n/g, '\n');
       const embed = new EmbedBuilder()
-        .setTitle(args.title)
-        .setDescription(args.description)
+        .setTitle((args.title || '').replace(/\\n/g, '\n'))
+        .setDescription(cleanDesc)
         .setColor(cKey ? colors[cKey] || args.color : '#3498DB')
         .setTimestamp();
       if (args.imageUrl) embed.setImage(args.imageUrl);
       if (args.thumbnailUrl) embed.setThumbnail(args.thumbnailUrl);
-      if (args.footer) embed.setFooter({ text: args.footer });
+      if (args.footer) embed.setFooter({ text: args.footer.replace(/\\n/g, '\n') });
       await targetCh.send({ embeds: [embed] });
       results.push('🖼️ Sent embed to <#' + targetCh.id + '>');
     }
@@ -637,14 +685,15 @@ async function executeTools(message, replyMsg, functionCalls) {
       const targetCh = args.channel === 'current' ? message.channel : resolveChannel(message.guild, args.channel) || message.channel;
       welcomeConfigs.set(message.guild.id, {
         channelId: targetCh.id,
-        title: args.title,
-        description: args.description,
+        title: (args.title || '').replace(/\\n/g, '\n'),
+        description: (args.description || '').replace(/\\n/g, '\n'),
         imageUrl: args.imageUrl || null,
         color: args.color || '#57F287',
       });
       saveData();
       results.push('👋 Configured automatic welcome embed in <#' + targetCh.id + '>');
     }
+
    
     if (call.name === 'set_auto_role') {
       if (args.role.toLowerCase() === 'disable' || args.role.toLowerCase() === 'off' || args.role.toLowerCase() === 'none') {
@@ -714,7 +763,7 @@ async function executeTools(message, replyMsg, functionCalls) {
               rules.notes = rules.notes || [];
               rules.listeners = rules.listeners || [];
               rules.notes.push('[Auto-Event] ' + args.summary);
-              rules.listeners.push({ event, handler });
+              rules.listeners.push({ event, handler, summary: args.summary });
               serverRules.set(message.guild.id, rules);
             };
           }
